@@ -34,7 +34,7 @@ hPanel → **Websites → Add website → Node.js Web App → Import Git reposit
 - Domain: **Use temporary domain** (පස්සේ ඔබේ domain එක connect කරන්න පුළුවන්)
 
 ### 4. Environment variables දාන්න
-App එකේ settings එකේ **Environment variables** කොටසට `.env.example` එකේ තියෙන ඒවා දාන්න:
+App එකේ settings එකේ **Environment variables** කොටසට `HOSTINGER-ENV.txt` එකේ තියෙන ඒවා දාන්න (`SESSION_SECRET` එක දැනටමත් දාලා තියෙනවා):
 
 | Name | Value |
 |---|---|

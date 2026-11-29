@@ -4,3 +4,4 @@ uploads/
 novi-uploads/
 *.log
 .DS_Store
+HOSTINGER-ENV.txt
