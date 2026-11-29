@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{TITLE}}</title>
+<meta name="description" content="{{DESCRIPTION}}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{TITLE}}">
+<meta property="og:description" content="{{DESCRIPTION}}">
+<meta property="og:image" content="{{SHARE_IMAGE}}">
+<meta property="og:url" content="{{URL}}">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/site/img/logo.webp">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="{{FONTS_URL}}">
+<link rel="stylesheet" href="/site/site.css?v=1">
+</head>
+<body>
+{{PREVIEW_BAR}}
+<div class="progress" id="prog"></div>
+<div class="loader" id="loader" aria-hidden="true"><div class="cur t"></div><div class="cur b"></div><div class="in"><img id="loaderLogo" alt=""><div class="pct" id="pct">0%</div></div></div>
+<nav class="nav" id="nav" aria-label="Main"></nav>
+<main id="top"></main>
+<footer id="footer"></footer>
+<div class="obar" id="obar"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Your cart"></aside>
+<div class="scrim" id="scrim"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<noscript><p style="padding:120px 20px;text-align:center">Please turn on JavaScript to view this site.</p></noscript>
+<script id="site-data" type="application/json">{{SITE_DATA}}</script>
+<script src="/site/vendor/gsap.min.js"></script>
+<script src="/site/vendor/ScrollTrigger.min.js"></script>
+<script src="/site/vendor/lenis.min.js"></script>
+<script src="/site/vendor/three.min.js"></script>
+<script src="/shared/bottle3d.js?v=1"></script>
+<script src="/site/site.js?v=1"></script>
+</body>
+</html>

@@ -1,0 +1,517 @@
+import { html, render, useState, useEffect, useRef, useCallback } from './vendor/preact-htm.js';
+
+/* ================= helpers ================= */
+async function api(path, { method = 'GET', body, form } = {}) {
+  const opt = { method, headers: { 'X-Requested-With': 'novi-admin' }, credentials: 'same-origin' };
+  if (form) opt.body = form;
+  else if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const r = await fetch('/admin/api' + path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || 'Request failed'); e.status = r.status; throw e; }
+  return j;
+}
+const rs = (n) => 'Rs. ' + Number(n || 0).toLocaleString('en-LK');
+const dt = (d) => (d ? new Date(d).toLocaleString('en-LK', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const STATUSES = ['new', 'confirmed', 'packing', 'shipped', 'delivered', 'cancelled'];
+const SLABEL = { new: 'New', confirmed: 'Confirmed', packing: 'Packing', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled' };
+const FONTS = { heading: ['Playfair Display', 'Cormorant Garamond', 'Lora', 'Marcellus', 'DM Serif Display', 'Prata', 'Cinzel'], body: ['Poppins', 'DM Sans', 'Inter', 'Nunito', 'Montserrat', 'Lato', 'Jost'], script: ['Great Vibes', 'Allura', 'Parisienne', 'Dancing Script', 'Pinyon Script', 'Sacramento'], brand: ['Cinzel', 'Marcellus', 'Playfair Display', 'Bodoni Moda', 'Italiana'] };
+const ICONS = ['truck', 'chat', 'leaf', 'user', 'heart', 'star', 'shield', 'gift', 'clock'];
+const SEC_NAMES = { hero: 'Hero (top banner)', marquee: 'Gold ribbon', story: 'Story', products: 'Products', ingredients: 'Ingredients', why: 'Why choose us', order: 'Order section' };
+
+let toastSet;
+const toast = (msg, err) => toastSet && toastSet((t) => [...t, { id: Math.random(), msg, err }]);
+function Toasts() {
+  const [list, set] = useState([]);
+  toastSet = set;
+  useEffect(() => { if (!list.length) return; const t = setTimeout(() => set((l) => l.slice(1)), 3200); return () => clearTimeout(t); }, [list]);
+  return html`<div class="toasts">${list.map((t) => html`<div class=${'toast' + (t.err ? ' err' : '')} key=${t.id}>${t.msg}</div>`)}</div>`;
+}
+const run = async (fn, okMsg) => { try { const r = await fn(); if (okMsg) toast(okMsg); return r; } catch (e) { toast(e.message, true); throw e; } };
+
+/* image processing in the browser: resize, optional white-background removal, convert to webp */
+async function processImage(file, { maxW = 2000, removeBg = false } = {}) {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif') return file;
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+  const sc = Math.min(1, maxW / img.naturalWidth);
+  const w = Math.round(img.naturalWidth * sc), h = Math.round(img.naturalHeight * sc);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'); x.drawImage(img, 0, 0, w, h);
+  if (removeBg) {
+    const d = x.getImageData(0, 0, w, h), p = d.data, seen = new Uint8Array(w * h), st = [];
+    const white = (i) => p[i * 4] > 236 && p[i * 4 + 1] > 236 && p[i * 4 + 2] > 236;
+    for (let i = 0; i < w; i++) st.push(i, (h - 1) * w + i);
+    for (let j = 0; j < h; j++) st.push(j * w, j * w + w - 1);
+    while (st.length) { const i = st.pop(); if (seen[i] || !white(i)) continue; seen[i] = 1; p[i * 4 + 3] = 0; const xx = i % w, yy = (i / w) | 0; if (xx > 0) st.push(i - 1); if (xx < w - 1) st.push(i + 1); if (yy > 0) st.push(i - w); if (yy < h - 1) st.push(i + w); }
+    for (let i = 0; i < w * h; i++) if (!seen[i] && p[i * 4 + 3]) { const xx = i % w, yy = (i / w) | 0; if ((xx > 0 && seen[i - 1]) || (xx < w - 1 && seen[i + 1]) || (yy > 0 && seen[i - w]) || (yy < h - 1 && seen[i + w])) p[i * 4 + 3] = 140; }
+    x.putImageData(d, 0, 0);
+  }
+  const blob = await new Promise((res) => c.toBlob(res, 'image/webp', 0.88));
+  if (!blob) return file;
+  return new File([blob], file.name.replace(/\.\w+$/, '') + '.webp', { type: 'image/webp' });
+}
+
+/* ================= ui pieces ================= */
+function Modal({ title, onClose, children, foot, size }) {
+  useEffect(() => { const k = (e) => { if (e.key === 'Escape') onClose(); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, [onClose]);
+  return html`<div class="ov"><div class=${'modal ' + (size || '')} role="dialog" aria-modal="true">
+    <div class="mh"><h2>${title}</h2><button class="x" onClick=${onClose} aria-label="Close">×</button></div>
+    <div class="mb">${children}</div>${foot ? html`<div class="mf">${foot}</div>` : null}</div></div>`;
+}
+let confirmSet;
+const confirmBox = (msg, okLabel = 'Yes, continue', danger = true) => new Promise((res) => confirmSet({ msg, okLabel, danger, res }));
+function Confirm() {
+  const [c, set] = useState(null);
+  confirmSet = set;
+  if (!c) return null;
+  const done = (v) => { set(null); c.res(v); };
+  return html`<${Modal} title="Please confirm" onClose=${() => done(false)} foot=${html`<button class="btn" onClick=${() => done(false)}>Cancel</button><button class=${'btn ' + (c.danger ? 'd' : 'p')} onClick=${() => done(true)}>${c.okLabel}</button>`}><p style="margin:0">${c.msg}</p><//>`;
+}
+const F = ({ label, hint, children }) => html`<label class="f"><span>${label}${hint ? html` <span class="hint">— ${hint}</span>` : null}</span>${children}</label>`;
+const Text = ({ label, hint, value, onChange, multi, ph, type = 'text' }) => html`<${F} label=${label} hint=${hint}>${multi
+  ? html`<textarea value=${value ?? ''} placeholder=${ph || ''} onInput=${(e) => onChange(e.target.value)}></textarea>`
+  : html`<input type=${type} value=${value ?? ''} placeholder=${ph || ''} onInput=${(e) => onChange(type === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)} />`}<//>`;
+const Sel = ({ label, hint, value, onChange, options }) => html`<${F} label=${label} hint=${hint}><select value=${value} onChange=${(e) => onChange(e.target.value)}>${options.map((o) => html`<option value=${Array.isArray(o) ? o[0] : o}>${Array.isArray(o) ? o[1] : o}</option>`)}</select><//>`;
+const Tog = ({ label, value, onChange }) => html`<span class=${'tog' + (value ? ' on' : '')} role="switch" aria-checked=${!!value} tabindex="0" onClick=${() => onChange(!value)} onKeyDown=${(e) => (e.key === ' ' || e.key === 'Enter') && (e.preventDefault(), onChange(!value))}><i></i>${label}</span>`;
+const Seg = ({ value, onChange, options }) => html`<div class="seg">${options.map(([v, l]) => html`<button type="button" class=${value === v ? 'on' : ''} onClick=${() => onChange(v)}>${l}</button>`)}</div>`;
+const Color = ({ label, value, onChange }) => html`<${F} label=${label}><div class="colr"><input type="color" value=${/^#[0-9a-f]{6}$/i.test(value) ? value : '#ffffff'} onInput=${(e) => onChange(e.target.value)} /><input type="text" value=${value || ''} onInput=${(e) => onChange(e.target.value)} /></div><//>`;
+
+function ListEd({ items = [], onChange, renderItem, make, addLabel = 'Add', title = (i) => 'Item ' + (i + 1), max = 50 }) {
+  const mv = (i, d) => { const a = [...items]; const j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; onChange(a); };
+  return html`<div>${items.map((it, i) => html`<div class="li" key=${i}><div class="lh"><b>${title(i, it)}</b>
+    <button type="button" class="btn sm ic" title="Move up" onClick=${() => mv(i, -1)}>↑</button><button type="button" class="btn sm ic" title="Move down" onClick=${() => mv(i, 1)}>↓</button>
+    <button type="button" class="btn sm ic d" title="Remove" onClick=${() => onChange(items.filter((_, j) => j !== i))}>✕</button></div>
+    ${renderItem(it, (v) => { const a = [...items]; a[i] = typeof v === 'function' ? v(a[i]) : v; onChange(a); }, i)}</div>`)}
+    ${items.length < max ? html`<button type="button" class="btn sm" onClick=${() => onChange([...items, make()])}>+ ${addLabel}</button>` : null}</div>`;
+}
+const StrList = ({ label, items, onChange, addLabel }) => html`<${F} label=${label}><${ListEd} items=${items} onChange=${onChange} make=${() => ''} addLabel=${addLabel || 'Add'} title=${(i) => '#' + (i + 1)}
+  renderItem=${(v, set) => html`<input type="text" value=${v} onInput=${(e) => set(e.target.value)} />`} /><//>`;
+
+/* ================= media ================= */
+let mediaLimits = { maxImageMB: 10, maxVideoMB: 80 };
+function Uploader({ kind, onDone, defaultBg = false, maxW = 2000 }) {
+  const [busy, setBusy] = useState(''); const [bg, setBg] = useState(defaultBg); const [over, setOver] = useState(false);
+  const ref = useRef();
+  const accept = kind === 'video' ? 'video/mp4,video/webm' : kind === 'image' ? 'image/*' : 'image/*,video/mp4,video/webm';
+  async function go(files) {
+    for (const f0 of files) {
+      try {
+        const isV = f0.type.startsWith('video');
+        if (isV && f0.size > mediaLimits.maxVideoMB * 1048576) throw new Error(`Video is too large. Keep videos under ${mediaLimits.maxVideoMB} MB (1080p, 10–20 seconds).`);
+        setBusy(isV ? 'Uploading video…' : 'Preparing image…');
+        const f = isV ? f0 : await processImage(f0, { maxW, removeBg: bg });
+        setBusy('Uploading…');
+        const fd = new FormData(); fd.append('file', f); fd.append('name', f0.name);
+        const r = await api('/media', { method: 'POST', form: fd });
+        onDone && onDone(r.media);
+      } catch (e) { toast(e.message, true); }
+    }
+    setBusy('');
+  }
+  return html`<div class=${'drop' + (over ? ' on' : '')} onDragOver=${(e) => { e.preventDefault(); setOver(true); }} onDragLeave=${() => setOver(false)} onDrop=${(e) => { e.preventDefault(); setOver(false); go([...e.dataTransfer.files]); }}>
+    <input ref=${ref} type="file" accept=${accept} multiple hidden onChange=${(e) => { go([...e.target.files]); e.target.value = ''; }} />
+    <div class="row" style="justify-content:center"><button type="button" class="btn p" disabled=${!!busy} onClick=${() => ref.current.click()}>${busy || 'Upload ' + (kind === 'video' ? 'video' : kind === 'image' ? 'image' : 'files')}</button>
+    ${kind !== 'video' ? html`<${Tog} label="Remove white background" value=${bg} onChange=${setBg} />` : null}</div>
+    <div class="small muted" style="margin-top:8px">Drag files here or click upload. Images are resized and converted to WEBP automatically${kind !== 'image' ? `; videos MP4/WEBM under ${mediaLimits.maxVideoMB} MB` : ''}.</div></div>`;
+}
+function MediaPicker({ kind = 'image', onPick, onClose, defaultBg }) {
+  const [items, setItems] = useState(null);
+  const load = () => api('/media' + (kind === 'any' ? '' : '?kind=' + kind)).then((r) => setItems(r.media));
+  useEffect(() => { load(); }, []);
+  return html`<${Modal} title=${'Choose ' + (kind === 'video' ? 'a video' : kind === 'any' ? 'a file' : 'an image')} onClose=${onClose} size="w">
+    <${Uploader} kind=${kind} defaultBg=${defaultBg} onDone=${(m) => { onPick(m.url, m); onClose(); }} />
+    <h3 style="margin:16px 0 10px">Library</h3>
+    ${!items ? html`<p class="muted">Loading…</p>` : !items.length ? html`<p class="muted">Nothing uploaded yet.</p>` : html`<div class="mgrid">${items.map((m) => html`<div class="mi" onClick=${() => { onPick(m.url, m); onClose(); }}>
+      <div class="th">${m.kind === 'video' ? html`<video src=${m.url} muted preload="metadata"></video>` : html`<img src=${m.url} loading="lazy" alt="" />`}</div><div class="cap">${m.original_name}</div></div>`)}</div>`}<//>`;
+}
+function MediaField({ label, hint, value, onChange, kind = 'image', defaultBg }) {
+  const [open, setOpen] = useState(false);
+  const isV = /\.(mp4|webm)(\?|$)/i.test(value || '');
+  return html`<${F} label=${label} hint=${hint}><div class="mf-field">
+    <div class="pv">${value ? (isV ? html`<video src=${value} muted></video>` : html`<img src=${value} alt="" />`) : html`<span class="small muted">none</span>`}</div>
+    <div style="flex:1;display:grid;gap:6px"><input type="text" value=${value || ''} placeholder="/uploads/… or https://…" onInput=${(e) => onChange(e.target.value)} />
+    <div class="row"><button type="button" class="btn sm" onClick=${() => setOpen(true)}>Choose / upload</button>${value ? html`<button type="button" class="btn sm d" onClick=${() => onChange('')}>Clear</button>` : null}</div></div></div>
+    ${open ? html`<${MediaPicker} kind=${kind} defaultBg=${defaultBg} onPick=${(u) => onChange(u)} onClose=${() => setOpen(false)} />` : null}<//>`;
+}
+function MediaPage() {
+  const [items, setItems] = useState(null); const [kind, setKind] = useState('');
+  const load = () => api('/media' + (kind ? '?kind=' + kind : '')).then((r) => setItems(r.media));
+  useEffect(() => { load(); }, [kind]);
+  const del = async (m) => { if (!(await confirmBox(`Delete "${m.original_name}"? If the site still uses it, that picture will disappear.`, 'Delete'))) return; await run(() => api('/media/' + m.id, { method: 'DELETE' }), 'Deleted'); load(); };
+  const copy = (u) => { navigator.clipboard?.writeText(u).then(() => toast('Link copied'), () => toast(u)); };
+  return html`<div class="top"><h1>Media library</h1><${Seg} value=${kind} onChange=${setKind} options=${[['', 'All'], ['image', 'Images'], ['video', 'Videos']]} /></div>
+    <div class="card" style="margin-bottom:16px"><${Uploader} kind="any" onDone=${load} /></div>
+    ${!items ? html`<p class="muted">Loading…</p>` : !items.length ? html`<div class="card muted">No files yet. Upload photos and videos above.</div>` : html`<div class="mgrid">${items.map((m) => html`<div class="mi" key=${m.id}>
+      <div class="th">${m.kind === 'video' ? html`<video src=${m.url} muted controls preload="metadata"></video>` : html`<img src=${m.url} loading="lazy" alt="" />`}</div>
+      <div class="cap">${m.original_name}<br />${(m.size / 1048576).toFixed(1)} MB</div>
+      <div class="row" style="padding:0 8px 8px;gap:6px"><button class="btn sm" onClick=${() => copy(m.url)}>Copy link</button><button class="btn sm ic d" title="Delete" onClick=${() => del(m)}>✕</button></div></div>`)}</div>`}`;
+}
+
+/* ================= dashboard ================= */
+function Dashboard({ go }) {
+  const [d, setD] = useState(null);
+  useEffect(() => { api('/dashboard').then(setD).catch((e) => toast(e.message, true)); }, []);
+  if (!d) return html`<p class="muted">Loading…</p>`;
+  const s = d.byStatus || {};
+  return html`<div class="top"><h1>Dashboard</h1><div class="acts"><a class="btn" href="/" target="_blank">View website ↗</a></div></div>
+    ${d.unpublished ? html`<div class="banner" style="margin-bottom:14px">You have site changes that are not published yet. <a href="#/site">Open the Site editor</a> to preview and publish.</div>` : null}
+    <div class="grid g4" style="margin-bottom:14px">
+      <div class="card stat"><div class="n">${s.new || 0}</div><div class="l">New orders waiting</div></div>
+      <div class="card stat"><div class="n">${d.today.count}</div><div class="l">Orders today · ${rs(d.today.total)}</div></div>
+      <div class="card stat"><div class="n">${rs(d.month.total)}</div><div class="l">This month · ${d.month.count} orders (not cancelled)</div></div>
+      <div class="card stat"><div class="n">${d.products.active}/${d.products.total}</div><div class="l">Products showing on the site</div></div></div>
+    <div class="card"><div class="row" style="margin-bottom:8px"><h2>Latest orders</h2><span class="sp"></span><button class="btn sm" onClick=${() => go('orders')}>All orders</button></div>
+      ${d.recent.length ? html`<div class="tblwrap"><table class="tbl"><tr><th>Order</th><th>Customer</th><th>Date</th><th>Status</th><th class="n">Total</th></tr>
+      ${d.recent.map((o) => html`<tr><td><b>${o.order_no}</b></td><td>${o.customer.name}</td><td>${dt(o.created_at)}</td><td><span class=${'pill st-' + o.status}>${SLABEL[o.status]}</span></td><td class="n">${rs(o.total)}</td></tr>`)}</table></div>` : html`<p class="muted">No orders yet.</p>`}</div>`;
+}
+
+/* ================= orders ================= */
+function Orders({ user }) {
+  const [st, setSt] = useState(''); const [q, setQ] = useState(''); const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [page, setPage] = useState(1);
+  const [d, setD] = useState(null); const [open, setOpen] = useState(null);
+  const qs = () => new URLSearchParams({ status: st, q, from, to, page }).toString();
+  const load = () => api('/orders?' + qs()).then(setD).catch((e) => toast(e.message, true));
+  useEffect(() => { const t = setTimeout(load, q ? 300 : 0); return () => clearTimeout(t); }, [st, q, from, to, page]);
+  useEffect(() => { api('/orders/seen', { method: 'POST' }).catch(() => {}); }, []);
+  const total = d ? Object.values(d.counts).reduce((a, b) => a + b, 0) : 0;
+  return html`<div class="top"><h1>Orders</h1><div class="acts"><a class="btn" href=${'/admin/api/orders/export.csv?' + qs()}>Export Excel (CSV)</a></div></div>
+    <div class="tabs"><button class=${st === '' ? 'on' : ''} onClick=${() => { setSt(''); setPage(1); }}>All<small>${total}</small></button>
+    ${STATUSES.map((s) => html`<button class=${st === s ? 'on' : ''} onClick=${() => { setSt(s); setPage(1); }}>${SLABEL[s]}<small>${d?.counts[s] || 0}</small></button>`)}</div>
+    <div class="row" style="margin-bottom:12px"><input type="search" placeholder="Search order no, name or phone" style="max-width:320px" value=${q} onInput=${(e) => { setQ(e.target.value); setPage(1); }} />
+      <label class="row small muted">From <input type="date" value=${from} onInput=${(e) => setFrom(e.target.value)} style="width:auto" /></label>
+      <label class="row small muted">To <input type="date" value=${to} onInput=${(e) => setTo(e.target.value)} style="width:auto" /></label></div>
+    <div class="card" style="padding:6px 8px">${!d ? html`<p class="muted" style="padding:10px">Loading…</p>` : !d.orders.length ? html`<p class="muted" style="padding:10px">No orders here.</p>` : html`<div class="tblwrap"><table class="tbl">
+      <tr><th>Order</th><th>Date</th><th>Customer</th><th>Phone</th><th>Items</th><th>Status</th><th class="n">Total</th></tr>
+      ${d.orders.map((o) => html`<tr class="click" onClick=${() => setOpen(o.id)}><td>${!o.seen ? html`<span class="dot" title="New"></span>` : null}<b>${o.order_no}</b></td><td>${dt(o.created_at)}</td><td>${o.customer.name}<div class="small muted">${o.shipping.city}${o.shipping.district ? ', ' + o.shipping.district : ''}</div></td>
+        <td>${o.customer.phone}</td><td class="small">${o.items.map((i) => i.name + ' ×' + i.qty).join(', ')}</td><td><span class=${'pill st-' + o.status}>${SLABEL[o.status]}</span></td><td class="n"><b>${rs(o.total)}</b></td></tr>`)}</table></div>`}</div>
+    ${d && d.pages > 1 ? html`<div class="row" style="margin-top:12px;justify-content:center"><button class="btn sm" disabled=${page <= 1} onClick=${() => setPage(page - 1)}>← Prev</button><span class="muted">Page ${page} of ${d.pages}</span><button class="btn sm" disabled=${page >= d.pages} onClick=${() => setPage(page + 1)}>Next →</button></div>` : null}
+    ${open ? html`<${OrderModal} id=${open} user=${user} onClose=${() => setOpen(null)} onChanged=${load} />` : null}`;
+}
+function OrderModal({ id, user, onClose, onChanged }) {
+  const [o, setO] = useState(null); const [ev, setEv] = useState([]); const [ed, setEd] = useState(null); const [note, setNote] = useState(''); const [prods, setProds] = useState([]);
+  const load = () => api('/orders/' + id).then((r) => { setO(r.order); setEv(r.events); setEd(clone(r.order)); });
+  useEffect(() => { load(); api('/products').then((r) => setProds(r.products)); }, [id]);
+  if (!o) return html`<${Modal} title="Order" onClose=${onClose}><p class="muted">Loading…</p><//>`;
+  const dirty = JSON.stringify(ed) !== JSON.stringify(o);
+  const sub = ed.items.reduce((s, i) => s + Number(i.unit_price || 0) * Number(i.qty || 0), 0);
+  const tot = Math.max(0, sub + Number(ed.delivery_fee || 0) - Number(ed.discount || 0));
+  const setStatus = async (s) => { await run(() => api('/orders/' + id, { method: 'PATCH', body: { status: s } }), 'Status: ' + SLABEL[s]); await load(); onChanged(); };
+  const save = async () => { await run(() => api('/orders/' + id, { method: 'PATCH', body: { customer: ed.customer, shipping: ed.shipping, items: ed.items, delivery_fee: ed.delivery_fee, discount: ed.discount, notes: ed.notes, payment_status: ed.payment.status, tracking: ed.tracking && (ed.tracking.waybill || ed.tracking.courier) ? ed.tracking : null } }), 'Order saved'); await load(); onChanged(); };
+  const addNote = async () => { if (!note.trim()) return; await run(() => api('/orders/' + id, { method: 'PATCH', body: { note } }), 'Note added'); setNote(''); load(); };
+  const del = async () => { if (!(await confirmBox(`Delete order ${o.order_no} permanently? This cannot be undone.`, 'Delete order'))) return; await run(() => api('/orders/' + id, { method: 'DELETE' }), 'Order deleted'); onChanged(); onClose(); };
+  const up = (path, v) => setEd((x) => { const y = clone(x); let t = y; const p = path.split('.'); p.slice(0, -1).forEach((k) => { t[k] = t[k] || {}; t = t[k]; }); t[p.at(-1)] = v; return y; });
+  const waNum = (o.customer.whatsapp || o.customer.phone || '').replace(/\D/g, '');
+  return html`<${Modal} size="w" title=${html`${o.order_no} <span class=${'pill st-' + o.status} style="vertical-align:middle;margin-left:8px">${SLABEL[o.status]}</span>`} onClose=${onClose}
+    foot=${html`${user.role === 'owner' ? html`<button class="btn d" onClick=${del}>Delete</button>` : null}<span class="sp"></span><a class="btn" href=${'/admin/api/orders/' + id + '/invoice'} target="_blank">Print invoice</a>
+      <a class="btn" href=${'https://wa.me/' + waNum} target="_blank" rel="noopener">WhatsApp customer</a><button class="btn p" disabled=${!dirty} onClick=${save}>Save changes</button>`}>
+    <div class="row" style="margin-bottom:14px"><span class="small muted">Move to:</span>${STATUSES.map((s) => html`<button class=${'btn sm' + (s === o.status ? ' p' : '')} disabled=${s === o.status} onClick=${() => setStatus(s)}>${SLABEL[s]}</button>`)}</div>
+    <div class="grid g2">
+      <div><h3 style="margin-bottom:10px">Customer</h3>
+        <${Text} label="Name" value=${ed.customer.name} onChange=${(v) => up('customer.name', v)} />
+        <div class="grid g2"><${Text} label="Phone" value=${ed.customer.phone} onChange=${(v) => up('customer.phone', v)} /><${Text} label="WhatsApp" value=${ed.customer.whatsapp} onChange=${(v) => up('customer.whatsapp', v)} /></div>
+        <${Text} label="Address" multi value=${ed.shipping.address} onChange=${(v) => up('shipping.address', v)} />
+        <div class="grid g2"><${Text} label="City" value=${ed.shipping.city} onChange=${(v) => up('shipping.city', v)} /><${Text} label="District" value=${ed.shipping.district} onChange=${(v) => up('shipping.district', v)} /></div>
+        <${Text} label="Customer's note" multi value=${ed.shipping.note} onChange=${(v) => up('shipping.note', v)} /></div>
+      <div><h3 style="margin-bottom:10px">Items</h3>
+        ${ed.items.map((it, i) => html`<div class="row" style="margin-bottom:8px;flex-wrap:nowrap"><div style="flex:1"><b>${it.name}</b><div class="small muted">${rs(it.unit_price)} each</div></div>
+          <input type="number" min="1" style="width:70px" value=${it.qty} onInput=${(e) => up('items', ed.items.map((x, j) => (j === i ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)))} />
+          <b style="width:100px;text-align:right">${rs(it.unit_price * it.qty)}</b><button class="btn sm ic d" title="Remove" disabled=${ed.items.length < 2} onClick=${() => up('items', ed.items.filter((_, j) => j !== i))}>✕</button></div>`)}
+        <select onChange=${(e) => { const p = prods.find((x) => x.id === Number(e.target.value)); if (p) up('items', [...ed.items, { product_id: p.id, sku: p.sku, name: p.name, variant: null, qty: 1, unit_price: p.price }]); e.target.value = ''; }}><option value="">+ Add a product…</option>${prods.map((p) => html`<option value=${p.id}>${p.name} — ${rs(p.price)}</option>`)}</select>
+        <div class="grid g2" style="margin-top:12px"><${Text} label="Delivery fee" type="number" value=${ed.delivery_fee} onChange=${(v) => up('delivery_fee', v)} /><${Text} label="Discount" type="number" value=${ed.discount} onChange=${(v) => up('discount', v)} /></div>
+        <div class="row" style="justify-content:space-between;font-size:18px;margin:4px 0 12px"><b>Total</b><b>${rs(tot)}</b></div>
+        <div class="row" style="margin-bottom:12px"><span class="small muted">Payment (COD):</span><${Seg} value=${ed.payment.status} onChange=${(v) => up('payment.status', v)} options=${[['pending', 'Not paid'], ['paid', 'Paid']]} /></div>
+        <div class="grid g2"><${Text} label="Courier" value=${ed.tracking?.courier || ''} onChange=${(v) => up('tracking.courier', v)} ph="Trans Express" /><${Text} label="Waybill no" value=${ed.tracking?.waybill || ''} onChange=${(v) => up('tracking.waybill', v)} /></div>
+        <${Text} label="Internal notes" hint="only your team sees these" multi value=${ed.notes} onChange=${(v) => up('notes', v)} /></div></div>
+    <h3 style="margin:8px 0 10px">History</h3>
+    <div class="row" style="margin-bottom:10px;flex-wrap:nowrap"><input type="text" placeholder="Add a note to the history (e.g. called customer, confirmed)" value=${note} onInput=${(e) => setNote(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && addNote()} /><button class="btn" onClick=${addNote}>Add</button></div>
+    ${ev.map((e) => html`<div class="small" style="padding:6px 0;border-bottom:1px solid #f7e8ee"><b>${e.message}</b> <span class="muted">· ${e.actor} · ${dt(e.created_at)}</span></div>`)}<//>`;
+}
+
+/* ================= products ================= */
+function Products({ user }) {
+  const [list, setList] = useState(null); const [edit, setEdit] = useState(null);
+  const load = () => api('/products').then((r) => setList(r.products));
+  useEffect(() => { load(); }, []);
+  const mv = async (i, d) => { const a = [...list]; const j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; setList(a); await run(() => api('/products/reorder', { method: 'POST', body: { ids: a.map((p) => p.id) } })); };
+  const tog = async (p) => { await run(() => api(`/products/${p.id}/active`, { method: 'POST', body: { active: !p.active } }), p.active ? 'Hidden from the site' : 'Showing on the site'); load(); };
+  const del = async (p) => { if (!(await confirmBox(`Delete ${p.name}? Old orders keep their item names.`, 'Delete product'))) return; await run(() => api('/products/' + p.id, { method: 'DELETE' }), 'Deleted'); load(); };
+  const blank = { name: '', sku: '', price: 0, old_price: null, active: true, kicker: '', lead: '', chips: [], features: [], colors: { bg: '#ffe8f1', acc: '#ff5c93', c1: '#ffb3cf', c2: '#ffe1ec', tint: '#ffb3cf' }, image: '', label: '', bottle: { body: '#f4f4f4', cap: '#f4f4f4', capMetal: 0, front: 0.5 } };
+  return html`<div class="top"><h1>Products</h1><div class="acts"><button class="btn p" onClick=${() => setEdit(clone(blank))}>+ Add product</button></div></div>
+    <div class="banner pink" style="margin-bottom:14px">Product changes go live on the website as soon as you save. Prices here are the prices customers pay at checkout.</div>
+    <div class="card" style="padding:6px 8px">${!list ? html`<p class="muted">Loading…</p>` : html`<div class="tblwrap"><table class="tbl prow"><tr><th></th><th>Product</th><th>SKU</th><th class="n">Price</th><th>On site</th><th></th></tr>
+      ${list.map((p, i) => html`<tr><td><img src=${p.image} alt="" /></td><td><b>${p.name}</b><div class="small muted">${p.kicker}</div></td><td class="small">${p.sku}</td><td class="n">${rs(p.price)}${p.old_price ? html`<div class="small muted"><s>${rs(p.old_price)}</s></div>` : null}</td>
+        <td><${Tog} value=${p.active} onChange=${() => tog(p)} /></td>
+        <td class="n"><button class="btn sm ic" title="Move up" onClick=${() => mv(i, -1)}>↑</button> <button class="btn sm ic" title="Move down" onClick=${() => mv(i, 1)}>↓</button> <button class="btn sm" onClick=${() => setEdit(clone(p))}>Edit</button>${user.role === 'owner' ? html` <button class="btn sm ic d" title="Delete" onClick=${() => del(p)}>✕</button>` : null}</td></tr>`)}</table></div>`}</div>
+    ${edit ? html`<${ProductEditor} p=${edit} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); load(); }} />` : null}`;
+}
+function Bottle3DPreview({ p }) {
+  const ref = useRef(); const bRef = useRef();
+  useEffect(() => {
+    if (!window.NoviBottle3D) return;
+    const b = NoviBottle3D.create(ref.current, { label: p.label, body: p.bottle.body, cap: p.bottle.cap, capMetal: p.bottle.capMetal, front: p.bottle.front });
+    bRef.current = b; if (!b) return;
+    let raf, auto = true; const t0 = performance.now();
+    const loop = (t) => { if (auto) b.spin = Math.sin((t - t0) / 1600) * 1.2; b.render(t / 1000); raf = requestAnimationFrame(loop); };
+    raf = requestAnimationFrame(loop);
+    const stop = () => { auto = false; }; ref.current.addEventListener('pointerdown', stop);
+    return () => { cancelAnimationFrame(raf); b.dispose(); };
+  }, []);
+  useEffect(() => { bRef.current?.update({ label: p.label, body: p.bottle.body, cap: p.bottle.cap, capMetal: Number(p.bottle.capMetal), front: Number(p.bottle.front) }); }, [p.label, p.bottle.body, p.bottle.cap, p.bottle.capMetal, p.bottle.front]);
+  if (!window.NoviBottle3D || !NoviBottle3D.supported()) return html`<div class="pv3d muted" style="display:grid;place-items:center">3D preview is not supported in this browser.</div>`;
+  return html`<div class="pv3d" ref=${ref} style=${'--pbg:' + p.colors.bg}></div>`;
+}
+function ProductEditor({ p: init, onClose, onSaved }) {
+  const [p, setP] = useState(init); const [busy, setBusy] = useState(false);
+  const up = (path, v) => setP((x) => { const y = clone(x); let t = y; const k = path.split('.'); k.slice(0, -1).forEach((s) => { t = t[s]; }); t[k.at(-1)] = v; return y; });
+  const save = async () => { setBusy(true); try { await run(() => api(p.id ? '/products/' + p.id : '/products', { method: p.id ? 'PUT' : 'POST', body: p }), 'Product saved'); onSaved(); } finally { setBusy(false); } };
+  return html`<${Modal} size="xw" title=${p.id ? 'Edit ' + p.name : 'New product'} onClose=${onClose} foot=${html`<button class="btn" onClick=${onClose}>Cancel</button><button class="btn p" disabled=${busy || !p.name} onClick=${save}>Save product</button>`}>
+    <div class="grid g2">
+      <div>
+        <div class="grid g2"><${Text} label="Product name" value=${p.name} onChange=${(v) => up('name', v)} /><${Text} label="SKU / code" hint="used by NoviTech WA" value=${p.sku} onChange=${(v) => up('sku', v)} /></div>
+        <div class="grid g2"><${Text} label="Price (Rs.)" type="number" value=${p.price} onChange=${(v) => up('price', v)} /><${Text} label="Old price (Rs.)" hint="shown crossed out" type="number" value=${p.old_price ?? ''} onChange=${(v) => up('old_price', v === '' ? null : v)} /></div>
+        <${Text} label="Small line above the name" value=${p.kicker} onChange=${(v) => up('kicker', v)} ph="e.g. NOVI · DAY TIME" />
+        <${Text} label="Description" multi value=${p.lead} onChange=${(v) => up('lead', v)} />
+        <${StrList} label="Chips (small tags)" items=${p.chips} onChange=${(v) => up('chips', v)} addLabel="Add chip" />
+        <${StrList} label="Feature cards (right side)" items=${p.features} onChange=${(v) => up('features', v)} addLabel="Add feature" />
+        <${Tog} label="Show on the website" value=${p.active} onChange=${(v) => up('active', v)} />
+      </div>
+      <div>
+        <${Bottle3DPreview} p=${p} />
+        <p class="small muted" style="margin:6px 0 12px">Live 3D preview — drag the bottle to turn it.</p>
+        <${MediaField} label="Product photo (mockup)" hint="used in hero, cart and grid" value=${p.image} defaultBg=${true} onChange=${(v) => up('image', v)} />
+        <${MediaField} label="Label for the 3D bottle" hint="the full flat label strip" value=${p.label} onChange=${(v) => up('label', v)} />
+        <${F} label=${'Label front position: ' + Math.round(p.bottle.front * 100) + '%'} hint="slide until the front of the label faces you"><input type="range" min="0" max="1" step="0.01" value=${p.bottle.front} onInput=${(e) => up('bottle.front', Number(e.target.value))} /><//>
+        <div class="grid g2"><${Color} label="Bottle colour" value=${p.bottle.body} onChange=${(v) => up('bottle.body', v)} /><${Color} label="Cap colour" value=${p.bottle.cap} onChange=${(v) => up('bottle.cap', v)} /></div>
+        <${F} label=${'Cap shine (metal): ' + Math.round(p.bottle.capMetal * 100) + '%'}><input type="range" min="0" max="1" step="0.05" value=${p.bottle.capMetal} onInput=${(e) => up('bottle.capMetal', Number(e.target.value))} /><//>
+        <h3 style="margin:10px 0">Colours on the website</h3>
+        <div class="grid g3"><${Color} label="Background" value=${p.colors.bg} onChange=${(v) => up('colors.bg', v)} /><${Color} label="Accent" value=${p.colors.acc} onChange=${(v) => up('colors.acc', v)} /><${Color} label="Hero glow" value=${p.colors.tint} onChange=${(v) => up('colors.tint', v)} />
+          <${Color} label="Arch dark" value=${p.colors.c1} onChange=${(v) => up('colors.c1', v)} /><${Color} label="Arch light" value=${p.colors.c2} onChange=${(v) => up('colors.c2', v)} /></div>
+      </div></div><//>`;
+}
+
+/* ================= site editor ================= */
+function SectionForm({ s, set }) {
+  const u = (k, v) => set({ ...s, [k]: v });
+  const nav = html`<${Text} label="Menu label" hint="leave empty to hide from the top menu" value=${s.navLabel} onChange=${(v) => u('navLabel', v)} />`;
+  if (s.type === 'hero') return html`
+    <${Text} label="Script line (small)" value=${s.tag} onChange=${(v) => u('tag', v)} />
+    <${Text} label="Main heading" hint="wrap words in *stars* for italic" value=${s.title} onChange=${(v) => u('title', v)} />
+    <${Text} label="Text" multi value=${s.text} onChange=${(v) => u('text', v)} />
+    <div class="grid g2"><${Text} label="Button 1 text" value=${s.button1?.label} onChange=${(v) => u('button1', { ...s.button1, label: v })} /><${Text} label="Button 1 link" hint="#products, https://… or whatsapp" value=${s.button1?.href} onChange=${(v) => u('button1', { ...s.button1, href: v })} />
+    <${Text} label="Button 2 text" value=${s.button2?.label} onChange=${(v) => u('button2', { ...s.button2, label: v })} /><${Text} label="Button 2 link" value=${s.button2?.href} onChange=${(v) => u('button2', { ...s.button2, href: v })} /></div>
+    <${F} label="Layout"><${Seg} value=${s.layout} onChange=${(v) => u('layout', v)} options=${[['left', 'Text left'], ['right', 'Text right'], ['center', 'Centered']]} /><//>
+    <${F} label="Products in the hero"><${Seg} value=${s.showcase} onChange=${(v) => u('showcase', v)} options=${[['carousel', '3D carousel'], ['single', 'One at a time'], ['none', 'Hide']]} /><//>
+    <div class="grid g2"><${Text} label="Seconds per slide" type="number" value=${s.slideSeconds} onChange=${(v) => u('slideSeconds', v)} />
+    <${F} label=${'Text background strength: ' + Math.round((s.overlay ?? 0.85) * 100) + '%'}><input type="range" min="0" max="1" step="0.05" value=${s.overlay ?? 0.85} onInput=${(e) => u('overlay', Number(e.target.value))} /><//></div>
+    <${F} label="Background slideshow / videos" hint="if you add exactly one per product, each slide shows with its product"><${ListEd} items=${s.media || []} onChange=${(v) => u('media', v)} make=${() => ({ type: 'image', url: '' })} addLabel="Add slide" title=${(i, m) => 'Slide ' + (i + 1) + (m.type === 'video' ? ' (video)' : '')}
+      renderItem=${(m, setM) => html`<${Seg} value=${m.type} onChange=${(v) => setM({ ...m, type: v })} options=${[['image', 'Photo'], ['video', 'Video']]} />
+        <div style="margin-top:8px"><${MediaField} label=${m.type === 'video' ? 'Video (MP4)' : 'Photo'} kind=${m.type} value=${m.url} onChange=${(v) => setM({ ...m, url: v })} /></div>
+        ${m.type === 'video' ? html`<${MediaField} label="Poster image" hint="shown while the video loads" value=${m.poster} onChange=${(v) => setM({ ...m, poster: v })} />` : null}`} /><//>`;
+  if (s.type === 'marquee') return html`<${StrList} label="Ribbon words" items=${s.items || []} onChange=${(v) => u('items', v)} addLabel="Add words" />`;
+  if (s.type === 'story') return html`${nav}
+    <${Text} label="Big sentence" hint="use {1} {2} {3} where the small pictures go, *stars* for italic" multi value=${s.text} onChange=${(v) => u('text', v)} />
+    ${[0, 1, 2].map((i) => html`<${MediaField} label=${'Picture {' + (i + 1) + '}'} value=${(s.images || [])[i]} onChange=${(v) => { const a = [...(s.images || ['', '', ''])]; a[i] = v; u('images', a); }} />`)}
+    <${Text} label="Text on the big pink card" multi value=${s.cardText} onChange=${(v) => u('cardText', v)} />`;
+  if (s.type === 'products') return html`${nav}
+    <${Text} label="Script line" value=${s.kicker} onChange=${(v) => u('kicker', v)} /><${Text} label="Heading" value=${s.title} onChange=${(v) => u('title', v)} /><${Text} label="Text" multi value=${s.text} onChange=${(v) => u('text', v)} />
+    <${F} label="Layout"><${Seg} value=${s.layout} onChange=${(v) => u('layout', v)} options=${[['scroll', 'Side-scroll showcase'], ['grid', 'Grid of cards']]} /><//>
+    ${s.layout !== 'grid' ? html`<div style="margin-bottom:12px"><${Tog} label="3D bottles (needs a label on the product)" value=${s.use3d !== false} onChange=${(v) => u('use3d', v)} /></div>` : null}
+    <${Text} label="Small note" value=${s.sampleNote} onChange=${(v) => u('sampleNote', v)} />
+    <p class="small muted">Edit the products themselves on the Products page.</p>`;
+  if (s.type === 'ingredients') return html`${nav}
+    <${Text} label="Script line" value=${s.kicker} onChange=${(v) => u('kicker', v)} /><${Text} label="Heading" value=${s.title} onChange=${(v) => u('title', v)} />
+    <${F} label="Layout"><${Seg} value=${s.layout} onChange=${(v) => u('layout', v)} options=${[['scroll', 'Side-scroll'], ['grid', 'Grid']]} /><//>
+    <${ListEd} items=${s.items || []} onChange=${(v) => u('items', v)} make=${() => ({ image: '', name: '', text: '' })} addLabel="Add ingredient" title=${(i, g) => g.name || 'Ingredient ' + (i + 1)}
+      renderItem=${(g, setG) => html`<${MediaField} label="Round picture" value=${g.image} onChange=${(v) => setG({ ...g, image: v })} /><${Text} label="Name" value=${g.name} onChange=${(v) => setG({ ...g, name: v })} /><${Text} label="Text" value=${g.text} onChange=${(v) => setG({ ...g, text: v })} />`} />`;
+  if (s.type === 'why') return html`${nav}
+    <${Text} label="Heading" hint="*stars* make a gold word" value=${s.title} onChange=${(v) => u('title', v)} />
+    <${Sel} label="Cards per row" value=${String(s.columns || 4)} onChange=${(v) => u('columns', Number(v))} options=${['2', '3', '4']} />
+    <${ListEd} items=${s.items || []} onChange=${(v) => u('items', v)} make=${() => ({ icon: 'star', title: '', text: '', color: '#ffe1ec' })} addLabel="Add card" title=${(i, w) => w.title || 'Card ' + (i + 1)}
+      renderItem=${(w, setW) => html`<div class="grid g2"><${Sel} label="Icon" value=${w.icon} onChange=${(v) => setW({ ...w, icon: v })} options=${ICONS} /><${Color} label="Card colour" value=${w.color} onChange=${(v) => setW({ ...w, color: v })} /></div>
+        <${Text} label="Title" value=${w.title} onChange=${(v) => setW({ ...w, title: v })} /><${Text} label="Text" value=${w.text} onChange=${(v) => setW({ ...w, text: v })} />`} />`;
+  if (s.type === 'order') return html`${nav}
+    <${Text} label="Heading" value=${s.title} onChange=${(v) => u('title', v)} /><${Text} label="Sub-line (Sinhala works)" value=${s.subtitle} onChange=${(v) => u('subtitle', v)} />
+    <${Tog} label="Show product cards" value=${s.showProducts !== false} onChange=${(v) => u('showProducts', v)} />`;
+  return html`<p class="muted">No options.</p>`;
+}
+
+function SiteEditor({ user }) {
+  const [c, setC] = useState(null); const [meta, setMeta] = useState({}); const [tab, setTab] = useState('sections'); const [sel, setSel] = useState(0);
+  const [saving, setSaving] = useState(''); const [revs, setRevs] = useState(null); const dragI = useRef(null); const [overI, setOverI] = useState(-1);
+  const first = useRef(true); const timer = useRef();
+  const load = () => api('/content').then((r) => { first.current = true; setC(r.draft); setMeta({ unpublished: r.unpublished }); });
+  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (!c) return; if (first.current) { first.current = false; return; }
+    setSaving('Saving…'); clearTimeout(timer.current);
+    timer.current = setTimeout(() => api('/content', { method: 'PUT', body: { data: c } }).then(() => { setSaving('Draft saved'); setMeta((m) => ({ ...m, unpublished: true })); }).catch((e) => { setSaving('Not saved'); toast(e.message, true); }), 900);
+  }, [c]);
+  if (!c) return html`<p class="muted">Loading…</p>`;
+  const up = (path, v) => setC((x) => { const y = clone(x); let t = y; const k = path.split('.'); k.slice(0, -1).forEach((s) => { t[s] = t[s] || {}; t = t[s]; }); t[k.at(-1)] = v; return y; });
+  const setSecs = (a) => setC((x) => ({ ...x, sections: a }));
+  const secs = c.sections;
+  const publish = async () => { clearTimeout(timer.current); await api('/content', { method: 'PUT', body: { data: c } }); await run(() => api('/content/publish', { method: 'POST' }), 'Published! The website is updated.'); setMeta({ unpublished: false }); setSaving(''); };
+  const discard = async () => { if (!(await confirmBox('Throw away all unpublished changes and go back to the live version?', 'Discard changes'))) return; const r = await run(() => api('/content/discard', { method: 'POST' }), 'Changes discarded'); first.current = true; setC(r.draft); setMeta({ unpublished: false }); };
+  const preview = async () => { clearTimeout(timer.current); await api('/content', { method: 'PUT', body: { data: c } }); setSaving('Draft saved'); window.open('/?preview=1', '_blank'); };
+  const mv = (i, d) => { const a = [...secs]; const j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; setSecs(a); setSel(j); };
+  const drop = (i) => { const from = dragI.current; setOverI(-1); if (from == null || from === i) return; const a = [...secs]; const [m] = a.splice(from, 1); a.splice(i, 0, m); setSecs(a); setSel(i); dragI.current = null; };
+  const addSec = (type) => { const base = { marquee: { items: ['New ribbon text'] }, story: { navLabel: '', text: 'Write your sentence {1} here.', images: ['', '', ''], cardText: '' }, why: { navLabel: '', title: 'Why choose us', columns: 3, items: [] }, order: { navLabel: '', title: 'Order now', subtitle: '', showProducts: true }, ingredients: { navLabel: '', kicker: '', title: 'Ingredients', layout: 'grid', items: [] } }[type];
+    const a = [...secs, { id: type + '-' + Math.random().toString(36).slice(2, 6), type, enabled: true, ...base }]; setSecs(a); setSel(a.length - 1); };
+  const delSec = async (i) => { if (!(await confirmBox(`Remove the "${SEC_NAMES[secs[i].type]}" section? You can turn sections off instead to hide them.`, 'Remove section'))) return; setSecs(secs.filter((_, j) => j !== i)); setSel(0); };
+  const T = c.theme, O = c.ordering, CO = c.contact, A = c.animations, S = c.seo, FT = c.footer;
+  const tabs = [['sections', 'Sections & layout'], ['theme', 'Theme'], ['contact', 'Contact & ordering'], ['animations', 'Animations'], ['footer', 'Footer'], ['seo', 'Google & sharing'], ...(user.role === 'owner' ? [['history', 'History']] : [])];
+  const cur = secs[sel];
+  return html`<div class="top"><div><h1>Site editor</h1><div class="small muted">${saving || (meta.unpublished ? 'Draft has unpublished changes' : 'Draft matches the live site')}</div></div>
+    <div class="acts"><button class="btn" onClick=${preview}>Preview draft ↗</button>${meta.unpublished ? html`<button class="btn d" onClick=${discard}>Discard</button>` : null}<button class="btn g" onClick=${publish}>Publish to website</button></div></div>
+    <div class="tabs">${tabs.map(([k, l]) => html`<button class=${tab === k ? 'on' : ''} onClick=${() => { setTab(k); if (k === 'history') api('/content/revisions').then((r) => setRevs(r.revisions)); }}>${l}</button>`)}</div>
+    ${tab === 'sections' ? html`<div class="editor"><div class="card sticky"><h3 style="margin-bottom:4px">Page sections</h3><p class="small muted" style="margin:0 0 10px">Drag to change the order. Switch off to hide.</p>
+        <div class="slist">${secs.map((s, i) => html`<div key=${s.id} class=${'sitem' + (i === sel ? ' on' : '') + (s.enabled === false ? ' off' : '') + (overI === i ? ' dragover' : '')} draggable="true"
+          onDragStart=${() => { dragI.current = i; }} onDragOver=${(e) => { e.preventDefault(); setOverI(i); }} onDragLeave=${() => setOverI(-1)} onDrop=${() => drop(i)} onClick=${() => setSel(i)}>
+          <span class="hd" title="Drag">⋮⋮</span><span class="nm">${SEC_NAMES[s.type]}${s.navLabel ? html` <span class="small muted">· ${s.navLabel}</span>` : null}</span>
+          <span onClick=${(e) => e.stopPropagation()}><${Tog} value=${s.enabled !== false} onChange=${(v) => setSecs(secs.map((x, j) => (j === i ? { ...x, enabled: v } : x)))} /></span></div>`)}</div>
+        <select style="margin-top:12px" onChange=${(e) => { if (e.target.value) addSec(e.target.value); e.target.value = ''; }}><option value="">+ Add a section…</option><option value="marquee">Gold ribbon</option><option value="story">Story</option><option value="why">Why choose us</option><option value="ingredients">Ingredients</option><option value="order">Order section</option></select></div>
+      <div class="card">${cur ? html`<div class="row" style="margin-bottom:14px"><h2>${SEC_NAMES[cur.type]}</h2><span class="sp"></span>
+          <button class="btn sm ic" title="Move up" onClick=${() => mv(sel, -1)}>↑</button><button class="btn sm ic" title="Move down" onClick=${() => mv(sel, 1)}>↓</button>
+          ${!['hero', 'products'].includes(cur.type) ? html`<button class="btn sm d" onClick=${() => delSec(sel)}>Remove</button>` : null}</div>
+        <${SectionForm} key=${cur.id} s=${cur} set=${(v) => setSecs(secs.map((x, j) => (j === sel ? v : x)))} />` : html`<p class="muted">Pick a section.</p>`}</div></div>` : null}
+    ${tab === 'theme' ? html`<div class="grid g2"><div class="card"><h2 style="margin-bottom:12px">Colours</h2><div class="grid g2">
+        <${Color} label="Page background" value=${T.colors.page} onChange=${(v) => up('theme.colors.page', v)} /><${Color} label="Pink (buttons)" value=${T.colors.rose} onChange=${(v) => up('theme.colors.rose', v)} />
+        <${Color} label="Dark pink (accents)" value=${T.colors.roseDark} onChange=${(v) => up('theme.colors.roseDark', v)} /><${Color} label="Gold" value=${T.colors.gold} onChange=${(v) => up('theme.colors.gold', v)} />
+        <${Color} label="Gold shine (light)" value=${T.colors.goldLight} onChange=${(v) => up('theme.colors.goldLight', v)} /><${Color} label="Gold shadow (dark)" value=${T.colors.goldDark} onChange=${(v) => up('theme.colors.goldDark', v)} />
+        <${Color} label="Text" value=${T.colors.ink} onChange=${(v) => up('theme.colors.ink', v)} /><${Color} label="Soft text" value=${T.colors.ink2} onChange=${(v) => up('theme.colors.ink2', v)} /></div></div>
+      <div class="card"><h2 style="margin-bottom:12px">Logo & fonts</h2><${MediaField} label="Logo" value=${T.logo} defaultBg=${true} onChange=${(v) => up('theme.logo', v)} />
+        <div class="grid g2"><${Sel} label="Headings" value=${T.fonts.heading} onChange=${(v) => up('theme.fonts.heading', v)} options=${FONTS.heading} /><${Sel} label="Body text" value=${T.fonts.body} onChange=${(v) => up('theme.fonts.body', v)} options=${FONTS.body} />
+        <${Sel} label="Script (handwriting)" value=${T.fonts.script} onChange=${(v) => up('theme.fonts.script', v)} options=${FONTS.script} /><${Sel} label="Brand letters" value=${T.fonts.brand} onChange=${(v) => up('theme.fonts.brand', v)} options=${FONTS.brand} /></div>
+        <${Tog} label="Pink & gold mouse pointer" value=${T.customCursor !== false} onChange=${(v) => up('theme.customCursor', v)} /></div></div>` : null}
+    ${tab === 'contact' ? html`<div class="grid g2"><div class="card"><h2 style="margin-bottom:12px">Contact</h2>
+        <${Text} label="WhatsApp number" hint="for all WhatsApp buttons" value=${CO.whatsapp} onChange=${(v) => up('contact.whatsapp', v)} /><${Text} label="Phone" value=${CO.phone} onChange=${(v) => up('contact.phone', v)} />
+        <${Text} label="Email" value=${CO.email} onChange=${(v) => up('contact.email', v)} /><${Text} label="Address" multi value=${CO.address} onChange=${(v) => up('contact.address', v)} />
+        <${Text} label="Brand line (footer)" value=${CO.brandLine} onChange=${(v) => up('contact.brandLine', v)} /></div>
+      <div class="card"><h2 style="margin-bottom:12px">Ordering</h2>
+        <${F} label="How customers order"><${Seg} value=${O.mode} onChange=${(v) => up('ordering.mode', v)} options=${[['both', 'Cart + WhatsApp'], ['cart', 'Cart only'], ['whatsapp', 'WhatsApp only']]} /><//>
+        <div class="grid g2"><${Text} label="Delivery fee (Rs.)" type="number" value=${O.deliveryFee} onChange=${(v) => up('ordering.deliveryFee', v)} /><${Text} label="Free delivery over (Rs.)" hint="0 = never free" type="number" value=${O.freeOver} onChange=${(v) => up('ordering.freeOver', v)} /></div>
+        <${Text} label="Payment note" value=${O.codNote} onChange=${(v) => up('ordering.codNote', v)} /><${Text} label="Thank-you message" multi value=${O.thankYou} onChange=${(v) => up('ordering.thankYou', v)} /></div></div>` : null}
+    ${tab === 'animations' ? html`<div class="card" style="max-width:640px"><div class="grid" style="gap:14px">
+        <${Tog} label="Animations on" value=${A.enabled !== false} onChange=${(v) => up('animations.enabled', v)} />
+        <${Tog} label="Opening logo animation (loader)" value=${A.loader !== false} onChange=${(v) => up('animations.loader', v)} />
+        <${Tog} label="Smooth scrolling" value=${A.smoothScroll !== false} onChange=${(v) => up('animations.smoothScroll', v)} />
+        <${Tog} label="Gold & pink sparkles in the hero" value=${A.sparkles !== false} onChange=${(v) => up('animations.sparkles', v)} />
+        <${F} label=${'Scroll smoothness: ' + (A.smoothness ?? 0.14)} hint="lower = softer and slower, higher = snappier"><input type="range" min="0.05" max="0.4" step="0.01" value=${A.smoothness ?? 0.14} onInput=${(e) => up('animations.smoothness', Number(e.target.value))} /><//></div></div>` : null}
+    ${tab === 'footer' ? html`<div class="card" style="max-width:760px"><${Text} label="Big outline word" value=${FT.giantText} onChange=${(v) => up('footer.giantText', v)} />
+        <${Text} label="Disclaimer" multi value=${FT.disclaimer} onChange=${(v) => up('footer.disclaimer', v)} /><${Text} label="Copyright" value=${FT.copyright} onChange=${(v) => up('footer.copyright', v)} /></div>` : null}
+    ${tab === 'seo' ? html`<div class="card" style="max-width:760px"><${Text} label="Page title" hint="shown in Google and the browser tab" value=${S.title} onChange=${(v) => up('seo.title', v)} />
+        <${Text} label="Description" hint="about 150 characters" multi value=${S.description} onChange=${(v) => up('seo.description', v)} />
+        <${MediaField} label="Share image" hint="shown when the link is shared on Facebook/WhatsApp (1200×630)" value=${S.shareImage} onChange=${(v) => up('seo.shareImage', v)} /></div>` : null}
+    ${tab === 'history' ? html`<div class="card" style="max-width:760px"><p class="muted" style="margin-top:0">Every publish is saved. Restore one to load it into the draft, then preview and publish it again.</p>
+        ${!revs ? html`<p class="muted">Loading…</p>` : revs.map((r) => html`<div class="row" style="padding:8px 0;border-bottom:1px solid #f7e8ee"><span>${dt(r.created_at)} · ${r.name || '—'}</span><span class="sp"></span><button class="btn sm" onClick=${async () => { if (!(await confirmBox('Load this version into the draft?', 'Restore', false))) return; const x = await run(() => api('/content/revisions/' + r.id + '/restore', { method: 'POST' }), 'Loaded into draft'); first.current = true; setC(x.draft); setMeta({ unpublished: true }); }}>Restore</button></div>`)}
+        <div style="margin-top:14px"><button class="btn d sm" onClick=${async () => { if (!(await confirmBox('Load the original NOVI design into the draft? Your live site will not change until you publish.', 'Load defaults'))) return; const x = await run(() => api('/content/reset-defaults', { method: 'POST' }), 'Defaults loaded into draft'); first.current = true; setC(x.draft); setMeta({ unpublished: true }); }}>Load the original design</button></div></div>` : null}`;
+}
+
+/* ================= users ================= */
+function Users({ user }) {
+  const [list, setList] = useState(null); const [ed, setEd] = useState(null);
+  const load = () => api('/users').then((r) => setList(r.users));
+  useEffect(() => { load(); }, []);
+  const save = async () => { await run(() => api(ed.id ? '/users/' + ed.id : '/users', { method: ed.id ? 'PUT' : 'POST', body: ed }), 'Saved'); setEd(null); load(); };
+  const del = async (u) => { if (!(await confirmBox(`Delete the login for ${u.name}?`, 'Delete login'))) return; await run(() => api('/users/' + u.id, { method: 'DELETE' }), 'Deleted'); load(); };
+  return html`<div class="top"><h1>Users</h1><button class="btn p" onClick=${() => setEd({ name: '', email: '', password: '', role: 'editor', active: true })}>+ Add user</button></div>
+    <div class="banner pink" style="margin-bottom:14px"><b>Owner</b>: everything, including users, API keys and deleting. <b>Editor</b>: site content, products, media and orders (can't delete orders or products).</div>
+    <div class="card" style="padding:6px 8px">${!list ? html`<p class="muted">Loading…</p>` : html`<table class="tbl"><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last login</th><th></th></tr>
+      ${list.map((u) => html`<tr><td><b>${u.name}</b>${u.id === user.id ? html` <span class="small muted">(you)</span>` : null}</td><td>${u.email}</td><td>${u.role === 'owner' ? 'Owner' : 'Editor'}</td><td>${u.active ? 'Active' : 'Disabled'}</td><td class="small">${dt(u.last_login_at)}</td>
+        <td class="n"><button class="btn sm" onClick=${() => setEd({ ...u, active: !!u.active, password: '' })}>Edit</button>${u.id !== user.id ? html` <button class="btn sm ic d" onClick=${() => del(u)}>✕</button>` : null}</td></tr>`)}</table>`}</div>
+    ${ed ? html`<${Modal} title=${ed.id ? 'Edit ' + ed.name : 'New user'} onClose=${() => setEd(null)} foot=${html`<button class="btn" onClick=${() => setEd(null)}>Cancel</button><button class="btn p" onClick=${save}>Save</button>`}>
+      <${Text} label="Name" value=${ed.name} onChange=${(v) => setEd({ ...ed, name: v })} />
+      ${ed.id ? null : html`<${Text} label="Email (login)" type="email" value=${ed.email} onChange=${(v) => setEd({ ...ed, email: v })} />`}
+      <${Text} label=${ed.id ? 'New password' : 'Password'} hint=${ed.id ? 'leave empty to keep the current one' : 'at least 8 characters'} type="password" value=${ed.password} onChange=${(v) => setEd({ ...ed, password: v })} />
+      <${F} label="Role"><${Seg} value=${ed.role} onChange=${(v) => setEd({ ...ed, role: v })} options=${[['editor', 'Editor'], ['owner', 'Owner']]} /><//>
+      ${ed.id ? html`<${Tog} label="Can log in" value=${ed.active} onChange=${(v) => setEd({ ...ed, active: v })} />` : null}<//>` : null}`;
+}
+
+/* ================= API keys + webhook ================= */
+function ApiPage() {
+  const [d, setD] = useState(null); const [w, setW] = useState(null); const [nk, setNk] = useState(null); const [made, setMade] = useState(''); const [secret, setSecret] = useState('');
+  const load = () => Promise.all([api('/keys'), api('/webhook')]).then(([k, h]) => { setD(k); setW(h); });
+  useEffect(() => { load(); }, []);
+  if (!d || !w) return html`<p class="muted">Loading…</p>`;
+  const base = location.origin;
+  const create = async () => { const r = await run(() => api('/keys', { method: 'POST', body: nk })); setMade(r.key); setNk(null); load(); };
+  const revoke = async (k) => { if (!(await confirmBox(`Revoke "${k.name}"? Anything using this key (like NoviTech WA) stops working until you give it a new key.`, 'Revoke key'))) return; await run(() => api('/keys/' + k.id, { method: 'DELETE' }), 'Key revoked'); load(); };
+  const wh = w.webhook;
+  const saveWh = async () => { await run(() => api('/webhook', { method: 'PUT', body: { url: wh.url, enabled: wh.enabled, events: wh.events, secret } }), 'Webhook saved'); setSecret(''); load(); };
+  const test = async () => { const r = await run(() => api('/webhook/test', { method: 'POST' })); const x = r.result; toast(x?.status === 'delivered' ? 'Test delivered ✓' : 'Test failed: ' + (x?.last_error || 'no response'), x?.status !== 'delivered'); load(); };
+  const setWh = (k, v) => setW({ ...w, webhook: { ...wh, [k]: v } });
+  return html`<div class="top"><h1>API & NoviTech WA</h1></div>
+    <div class="card" style="margin-bottom:16px"><div class="row" style="margin-bottom:10px"><h2>API keys</h2><span class="sp"></span><button class="btn p" onClick=${() => setNk({ name: 'NoviTech WA', scopes: [...d.scopes] })}>+ Create key</button></div>
+      <p class="small muted" style="margin-top:0">Give a key to NoviTech WA (Settings → Website) so it can read orders and update their status. API address: <b>${base}/api/v1</b></p>
+      ${made ? html`<div class="banner" style="margin-bottom:12px"><b>Copy this key now — it will not be shown again.</b><div class="keybox" style="margin:8px 0">${made}</div><button class="btn sm" onClick=${() => navigator.clipboard?.writeText(made).then(() => toast('Key copied'))}>Copy key</button> <button class="btn sm" onClick=${() => setMade('')}>I saved it</button></div>` : null}
+      ${d.keys.length ? html`<table class="tbl"><tr><th>Name</th><th>Key</th><th>Permissions</th><th>Last used</th><th></th></tr>${d.keys.map((k) => html`<tr style=${k.revoked_at ? 'opacity:.5' : ''}><td><b>${k.name}</b></td><td class="small">${k.prefix}…</td><td class="small">${k.scopes.replaceAll(',', ', ')}</td><td class="small">${k.revoked_at ? 'Revoked ' + dt(k.revoked_at) : dt(k.last_used_at)}</td><td class="n">${k.revoked_at ? null : html`<button class="btn sm d" onClick=${() => revoke(k)}>Revoke</button>`}</td></tr>`)}</table>` : html`<p class="muted">No keys yet.</p>`}</div>
+    <div class="card"><h2 style="margin-bottom:6px">Webhook (send new orders to NoviTech WA instantly)</h2>
+      <p class="small muted" style="margin-top:0">Paste the webhook URL and secret that NoviTech WA shows you. Every new order and status change is sent there, signed with the secret.</p>
+      <${Text} label="Webhook URL" value=${wh.url} onChange=${(v) => setWh('url', v)} ph="https://api.novitechwa.com/webhooks/website/…" />
+      <${Text} label="Signing secret" hint=${wh.hasSecret ? 'saved (' + wh.secretHint + ') — paste a new one to change it' : 'paste from NoviTech WA'} type="password" value=${secret} onChange=${setSecret} />
+      <div class="row" style="margin-bottom:12px">${w.events.map((e) => html`<label class="row small" style="gap:6px"><input type="checkbox" checked=${wh.events.includes(e)} onChange=${(ev) => setWh('events', ev.target.checked ? [...wh.events, e] : wh.events.filter((x) => x !== e))} />${e}</label>`)}</div>
+      <div class="row"><${Tog} label="Webhook on" value=${wh.enabled} onChange=${(v) => setWh('enabled', v)} /><span class="sp"></span><button class="btn" onClick=${test}>Send test</button><button class="btn p" onClick=${saveWh}>Save webhook</button></div>
+      <h3 style="margin:18px 0 8px">Recent deliveries</h3>
+      ${w.deliveries.length ? html`<div class="tblwrap"><table class="tbl"><tr><th>When</th><th>Event</th><th>Order</th><th>Status</th><th>Tries</th><th>Last error</th><th></th></tr>${w.deliveries.map((x) => html`<tr><td class="small">${dt(x.created_at)}</td><td class="small">${x.event}</td><td>${x.order_no || '—'}</td>
+        <td><span class=${'pill ' + (x.status === 'delivered' ? 'st-delivered' : x.status === 'failed' ? 'st-new' : 'st-packing')}>${x.status}</span></td><td>${x.attempts}</td><td class="small muted">${x.last_error || ''}</td>
+        <td>${x.status !== 'delivered' ? html`<button class="btn sm" onClick=${async () => { await run(() => api('/webhook/deliveries/' + x.id + '/retry', { method: 'POST' }), 'Retrying'); setTimeout(load, 1500); }}>Retry</button>` : null}</td></tr>`)}</table></div>` : html`<p class="muted small">Nothing sent yet.</p>`}</div>
+    ${nk ? html`<${Modal} title="Create API key" onClose=${() => setNk(null)} foot=${html`<button class="btn" onClick=${() => setNk(null)}>Cancel</button><button class="btn p" onClick=${create}>Create key</button>`}>
+      <${Text} label="Name" hint="who uses it" value=${nk.name} onChange=${(v) => setNk({ ...nk, name: v })} />
+      <${F} label="Permissions">${d.scopes.map((s) => html`<label class="row" style="gap:8px"><input type="checkbox" checked=${nk.scopes.includes(s)} onChange=${(e) => setNk({ ...nk, scopes: e.target.checked ? [...nk.scopes, s] : nk.scopes.filter((x) => x !== s) })} />${{ 'orders:read': 'Read orders', 'orders:write': 'Update order status', 'products:read': 'Read products' }[s]}</label>`)}<//><//>` : null}`;
+}
+
+/* ================= account ================= */
+function Account({ user, setUser }) {
+  const [name, setName] = useState(user.name); const [cur, setCur] = useState(''); const [pw, setPw] = useState('');
+  const save = async () => { await run(() => api('/me', { method: 'POST', body: { name, currentPassword: cur, newPassword: pw || undefined } }), 'Saved'); setUser({ ...user, name }); setCur(''); setPw(''); };
+  return html`<div class="top"><h1>My account</h1></div><div class="card" style="max-width:520px"><${Text} label="Name" value=${name} onChange=${setName} /><p class="small muted">Email: ${user.email} · ${user.role === 'owner' ? 'Owner' : 'Editor'}</p>
+    <h3 style="margin:14px 0 10px">Change password</h3><${Text} label="Current password" type="password" value=${cur} onChange=${setCur} /><${Text} label="New password" hint="at least 8 characters" type="password" value=${pw} onChange=${setPw} />
+    <button class="btn p" onClick=${save}>Save</button></div>`;
+}
+
+/* ================= shell ================= */
+const NAV = [
+  ['dashboard', 'Dashboard', '<path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/>'],
+  ['orders', 'Orders', '<path d="M6 7h12l-1 13H7L6 7Z"/><path d="M9 7a3 3 0 0 1 6 0"/>'],
+  ['products', 'Products', '<rect x="7" y="7" width="10" height="14" rx="3"/><path d="M9 3h6v4H9z"/>'],
+  ['site', 'Site editor', '<path d="M4 4h16v16H4z"/><path d="M4 9h16M9 9v11"/>'],
+  ['media', 'Media library', '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-8 8"/>'],
+  ['users', 'Users', '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M17 11a3 3 0 1 0 0-6M22 21a6 6 0 0 0-5-6"/>', 'owner'],
+  ['api', 'API & NoviTech', '<path d="M8 9l-4 3 4 3M16 9l4 3-4 3M13 6l-2 12"/>', 'owner'],
+  ['account', 'My account', '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'],
+];
+let audioCtx;
+const ding = () => { try { audioCtx = audioCtx || new AudioContext(); [880, 1320].forEach((f, i) => { const o = audioCtx.createOscillator(), g = audioCtx.createGain(); o.frequency.value = f; o.connect(g); g.connect(audioCtx.destination); const t = audioCtx.currentTime + i * 0.15; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.2, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35); o.start(t); o.stop(t + 0.4); }); } catch (e) {} };
+
+function Login({ onIn }) {
+  const [email, setEmail] = useState(''); const [pw, setPw] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const go = async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { const r = await api('/login', { method: 'POST', body: { email, password: pw } }); onIn(r.user); } catch (x) { setErr(x.message); } finally { setBusy(false); } };
+  return html`<div class="login"><form class="card" onSubmit=${go}><img src="/site/img/logo.webp" alt="NOVI" /><h2 style="text-align:center;margin-bottom:18px">Admin login</h2>
+    <${Text} label="Email" type="email" value=${email} onChange=${setEmail} /><${Text} label="Password" type="password" value=${pw} onChange=${setPw} />
+    ${err ? html`<p style="color:var(--bad);margin:0 0 10px">${err}</p>` : null}<button class="btn p" style="width:100%" disabled=${busy}>${busy ? 'Logging in…' : 'Log in'}</button></form></div>`;
+}
+
+function App() {
+  const [user, setUser] = useState(undefined); const [route, setRoute] = useState((location.hash.slice(2) || 'dashboard').split('/')[0]); const [unseen, setUnseen] = useState(0); const [menu, setMenu] = useState(false);
+  const last = useRef(null);
+  useEffect(() => { api('/me').then((r) => { setUser(r.user); mediaLimits = r.uploads; }).catch(() => setUser(null)); const h = () => { setRoute((location.hash.slice(2) || 'dashboard').split('/')[0]); setMenu(false); }; addEventListener('hashchange', h); return () => removeEventListener('hashchange', h); }, []);
+  useEffect(() => {
+    if (!user) return;
+    const poll = () => api('/orders/unseen').then((r) => { if (last.current !== null && r.count > last.current) { ding(); toast('🛍 New order received!'); } last.current = r.count; setUnseen(r.count); }).catch(() => {});
+    poll(); const t = setInterval(poll, 20000); return () => clearInterval(t);
+  }, [user]);
+  useEffect(() => { document.title = unseen ? `(${unseen}) NOVI Admin` : 'NOVI Admin'; }, [unseen]);
+  if (user === undefined) return html`<div class="boot">Loading…</div>`;
+  if (!user) return html`<${Login} onIn=${(u) => { setUser(u); api('/me').then((r) => { mediaLimits = r.uploads; }); }} /><${Toasts} />`;
+  const go = (r) => { location.hash = '#/' + r; };
+  const logout = async () => { await api('/logout', { method: 'POST' }); setUser(null); };
+  const allowed = NAV.filter((n) => !n[3] || user.role === 'owner');
+  const r = allowed.find((n) => n[0] === route) ? route : 'dashboard';
+  const page = { dashboard: html`<${Dashboard} go=${go} />`, orders: html`<${Orders} user=${user} />`, products: html`<${Products} user=${user} />`, site: html`<${SiteEditor} user=${user} />`, media: html`<${MediaPage} />`, users: html`<${Users} user=${user} />`, api: html`<${ApiPage} />`, account: html`<${Account} user=${user} setUser=${setUser} />` }[r];
+  return html`<div class="layout"><aside class=${'side' + (menu ? ' open' : '')}><div class="brand"><img src="/site/img/logo.webp" alt="NOVI" /><b>ADMIN</b></div>
+      ${allowed.map(([k, l, ic]) => html`<a class=${'nv' + (r === k ? ' on' : '')} href=${'#/' + k}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" dangerouslySetInnerHTML=${{ __html: ic }}></svg>${l}${k === 'orders' && unseen ? html`<span class="badge">${unseen}</span>` : null}</a>`)}
+      <a class="nv" href="/" target="_blank"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 4h6v6M10 14 20 4M19 14v6H4V5h6"/></svg>View website</a>
+      <div class="me"><b>${user.name}</b>${user.role === 'owner' ? 'Owner' : 'Editor'} · <a href="#" onClick=${(e) => { e.preventDefault(); logout(); }}>Log out</a></div></aside>
+    <main class="main"><button class="btn menu-t" style="margin-bottom:12px" onClick=${() => setMenu(!menu)}>☰ Menu</button>${page}</main></div><${Toasts} /><${Confirm} />`;
+}
+render(html`<${App} />`, document.getElementById('app'));
