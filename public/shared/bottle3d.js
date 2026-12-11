@@ -99,10 +99,10 @@
         const pts = [[0, 0], [0.9, 0], [0.985, 0.04], [1, 0.12], [1, bodyH], [0.985, bodyH + 0.12], [0.92, bodyH + 0.24], [0.8, bodyH + 0.31], [0.72, bodyH + 0.34], [0.72, bodyH + 0.46]].map((a) => new T.Vector2(a[0], a[1]));
         grp.add(new T.Mesh(new T.LatheGeometry(pts, 96), bodyMat(o)));
         if (tex) grp.add(labelMesh(tex, R + 0.006, LH * scale, 0.17 + LH / 2 + shift * bodyH));
-        const capH = 0.86;
-        const cap = new T.Mesh(new T.CylinderGeometry(0.86, 0.86, capH, 96, 1, false), capMat(o, 10));
-        cap.position.y = bodyH + 0.38 + capH / 2; grp.add(cap);
-        b.H = bodyH + 0.38 + capH; b.W = 1;
+        const capH = 0.6;
+        const cap = new T.Mesh(new T.CylinderGeometry(0.76, 0.76, capH, 96, 1, false), capMat(o, 10));
+        cap.position.y = bodyH + 0.4 + capH / 2; grp.add(cap);
+        b.H = bodyH + 0.4 + capH; b.W = 1;
       }
       grp.position.y = -b.H / 2;
       b.ready = true; fit();
@@ -119,7 +119,8 @@
       renderer.setSize(w, h, false);
       cam.aspect = w / h;
       const f = 2 * Math.tan(T.MathUtils.degToRad(cam.fov / 2));
-      cam.position.set(0, 0.15, Math.max((b.H * 1.18) / f, (2.6 * b.W) / cam.aspect / f));
+      // keep the whole bottle in view: add the radius (the front of the cap/body sits closer to the camera) and a margin for the tilt
+      cam.position.set(0, 0.1, Math.max((b.H * 1.3) / f, (2.8 * b.W) / cam.aspect / f) + b.W * 1.1);
       cam.lookAt(0, 0, 0); cam.updateProjectionMatrix();
     }
     b.fit = fit;
@@ -146,7 +147,7 @@
       const keep = { spin: b.spin, drag: b.drag, tilt: b.tilt, rz: grp.rotation.z };
       renderer.setPixelRatio(1); renderer.setSize(w, h, false); cam.aspect = w / h;
       const f = 2 * Math.tan(T.MathUtils.degToRad(cam.fov / 2));
-      cam.position.set(0, 0.15, Math.max((b.H * 1.08) / f, (2.4 * b.W) / cam.aspect / f)); cam.lookAt(0, 0, 0); cam.updateProjectionMatrix();
+      cam.position.set(0, 0.1, Math.max((b.H * 1.12) / f, (2.5 * b.W) / cam.aspect / f) + b.W * 1.1); cam.lookAt(0, 0, 0); cam.updateProjectionMatrix();
       grp.rotation.set(0.06, 0, 0);
       renderer.render(scene, cam);
       const url = renderer.domElement.toDataURL('image/png');
@@ -241,18 +242,38 @@
             rowCol[yy] = n ? [r / n, g / n, bl / n] : null;
           }
           const meanRows = (a, z) => { let r = 0, g = 0, bl = 0, n = 0; for (let yy = Math.max(top, a); yy <= Math.min(bot, z); yy++) if (rowCol[yy]) { r += rowCol[yy][0]; g += rowCol[yy][1]; bl += rowCol[yy][2]; n++; } return n ? [r / n, g / n, bl / n] : null; };
-          // cap = strongest colour/width change in the top 60% of the bottle
+          // cap: first look at the outline. The cap is the top part with an even width; it ends where the
+          // width changes (the neck gets thinner or the shoulder gets wider). This works even when the cap
+          // and the bottle are the same colour (black cap on a black bottle) and when the photo has a label.
           const k = Math.max(3, Math.round(rowsH * 0.025));
-          let capRow = -1, best = 0;
-          for (let yy = top + k; yy < top + rowsH * 0.6; yy++) {
-            const a = meanRows(yy - k, yy - 1), c2 = meanRows(yy + 1, yy + k);
-            if (!a || !c2) continue;
-            const wA = (sm[yy - k] + sm[yy - 1]) / 2, wB = (sm[yy + 1] + sm[yy + k]) / 2;
-            const score = dist(a, c2) + Math.abs(wA - wB) / body * 60;
-            if (score > best) { best = score; capRow = yy; }
+          let capRow = -1, best = 0, byShape = false;
+          {
+            const a0 = top + Math.round(rowsH * 0.02), a1 = top + Math.round(rowsH * 0.07);
+            const ref = [...sm.slice(a0, a1 + 1)].sort((x, y) => x - y);
+            const capW = ref[ref.length >> 1] || 0, tol = Math.max(2, body * 0.045);
+            let run = 0;
+            for (let yy = a1; yy < top + rowsH * 0.55; yy++) {
+              if (Math.abs(sm[yy] - capW) > tol) { if (++run >= 3) { capRow = yy - 2; byShape = true; break; } } else run = 0;
+            }
+            // the cap is as wide as the body: the outline can't tell, use colour below
+            if (byShape && capW > body * 0.94 && sm[capRow + 3] > capW) byShape = false;
+            if (byShape) best = 99;
+          }
+          if (!byShape) {
+            // colour: the first clear colour/width change from the top
+            const scores = [];
+            for (let yy = top + k; yy < top + rowsH * 0.6; yy++) {
+              const a = meanRows(yy - k, yy - 1), c2 = meanRows(yy + 1, yy + k);
+              if (!a || !c2) { scores.push([yy, 0]); continue; }
+              const wA = (sm[yy - k] + sm[yy - 1]) / 2, wB = (sm[yy + 1] + sm[yy + k]) / 2;
+              const sc = dist(a, c2) + Math.abs(wA - wB) / body * 60;
+              scores.push([yy, sc]); if (sc > best) best = sc;
+            }
+            const firm = Math.max(22, best * 0.55);
+            for (let i = 0; i < scores.length; i++) if (scores[i][1] >= firm) { let j = i; while (j + 1 < scores.length && scores[j + 1][1] >= scores[j][1]) j++; capRow = scores[j][0]; break; }
           }
           if (best < 22 || capRow < 0) {
-            // no clear colour change: the cap starts where the neck narrows most, going up from the middle
+            // nothing clear: the cap starts where the neck narrows most, going up from the middle
             capRow = top + Math.round(rowsH * 0.2);
             for (let yy = top + Math.round(rowsH * 0.5); yy > top; yy--) if (sm[yy] < body * 0.82) { capRow = yy; break; }
           }
@@ -269,8 +290,11 @@
           // outline points from the bottom up
           const N = 64, pts = [];
           for (let i = 0; i <= N; i++) { const row = Math.round(bot - (rowsH - 1) * (i / N)); pts.push([+(sm[row] / body).toFixed(4), +yOf(row).toFixed(4)]); }
-          const bodyCol = median(Array.from({ length: Math.max(1, runA - runB) }, (_, i) => rowCol[runB + i]).filter(Boolean));
-          const capCol = median(Array.from({ length: Math.max(1, capRow - top) }, (_, i) => rowCol[top + i]).filter(Boolean));
+          // bottle colour: the plain part between the cap and the label (the shoulder) when there is one —
+          // the label area would give the label's colour on a mockup photo
+          const shoulder = Array.from({ length: Math.max(0, runB - capRow - 4) }, (_, i) => rowCol[capRow + 3 + i]).filter(Boolean);
+          const bodyCol = median(shoulder.length >= 3 ? shoulder : Array.from({ length: Math.max(1, runA - runB) }, (_, i) => rowCol[runB + i]).filter(Boolean));
+          const capCol = median(Array.from({ length: Math.max(1, capRow - top - 2) }, (_, i) => rowCol[top + 1 + i]).filter(Boolean));
           resolve({
             shape: { pts, H: +yOf(top).toFixed(4), capY: +yOf(capRow).toFixed(4), labelY0: +yOf(runA - inset).toFixed(4), labelY1: +yOf(runB + inset).toFixed(4) },
             body: hex(bodyCol), cap: hex(capCol), confident: best >= 22,

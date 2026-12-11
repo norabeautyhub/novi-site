@@ -239,7 +239,12 @@ if (prodSec && prodCfg.use3d !== false && window.NoviBottle3D && NoviBottle3D.su
     const stage = $('.stage', c);
     const bo = p.bottle || {};
     const b = NoviBottle3D.create(stage, { label: p.label, body: bo.body, cap: bo.cap, capMetal: bo.capMetal, front: bo.front, labelScale: bo.labelScale, labelOffset: bo.labelOffset, shape: bo.shape, useShape: bo.useShape, onReady: () => stage.classList.add('gl') });
-    if (b) { b.i = i; bottles[i] = b; }
+    if (b) {
+      b.i = i; bottles[i] = b;
+      // no saved shape yet: copy the shape and cap from the product photo so the 3D bottle looks like it
+      if (!(bo.shape && bo.shape.pts) && bo.useShape !== false && p.image && NoviBottle3D.analyzePhoto)
+        NoviBottle3D.analyzePhoto(p.image).then((r) => b.update({ shape: r.shape })).catch(() => {});
+    }
   });
 }
 const renderBottles = (t) => bottles.forEach((b) => { if (!b) return; const r = b.stage.getBoundingClientRect(); if (r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight) b.render(t); });

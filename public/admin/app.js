@@ -277,13 +277,13 @@ function ProductEditor({ p: init, onClose, onSaved }) {
   const bottle = useRef();
   const up = (path, v) => setP((x) => { const y = clone(x); let t = y; const k = path.split('.'); k.slice(0, -1).forEach((s) => { t[s] = t[s] || {}; t = t[s]; }); t[k.at(-1)] = v; return y; });
   const save = async () => { setBusy(true); try { await run(() => api(p.id ? '/products/' + p.id : '/products', { method: p.id ? 'PUT' : 'POST', body: p }), 'Product saved'); onSaved(); } finally { setBusy(false); } };
-  const readShape = async (url) => {
+  const readShape = async (url, from) => {
     if (!url || !window.NoviBottle3D?.analyzePhoto) return;
     setReading('Reading the bottle shape…');
     try {
       const r = await NoviBottle3D.analyzePhoto(url);
       setP((x) => ({ ...x, bottle: { ...x.bottle, shape: r.shape, body: r.body, cap: r.cap, useShape: true, labelOffset: 0 } }));
-      setReading(r.confident ? 'Shape, cap and colours read from the photo ✓' : 'Shape read ✓ — the cap edge was not clear, check "Where the cap starts" below');
+      setReading((from ? 'Shape, cap and colours copied from the ' + from : 'Shape, cap and colours read from the photo') + (r.confident ? ' ✓' : ' ✓ — the cap edge was not clear, check "Where the cap starts" below'));
     } catch (e) { setReading(''); toast(e.message, true); }
   };
   const useSnapshot = async () => {
@@ -297,6 +297,8 @@ function ProductEditor({ p: init, onClose, onSaved }) {
     } catch (e) { toast(e.message, true); } finally { setSnap(false); }
   };
   const bo = p.bottle, sh = bo.shape;
+  // a product with a mockup photo but no 3D shape yet: copy the shape from the mockup straight away
+  useEffect(() => { if (!sh && !bo.photo && p.image) readShape(p.image, 'product photo'); }, []);
   const capFrac = sh ? sh.capY / sh.H : 0;
   return html`<${Modal} size="xw" title=${p.id ? 'Edit ' + p.name : 'New product'} onClose=${onClose} foot=${html`<button class="btn" onClick=${onClose}>Cancel</button><button class="btn p" disabled=${busy || !p.name} onClick=${save}>Save product</button>`}>
     <div class="grid g2">
@@ -307,7 +309,7 @@ function ProductEditor({ p: init, onClose, onSaved }) {
         <${Text} label="Description" multi value=${p.lead} onChange=${(v) => up('lead', v)} />
         <${StrList} label="Chips (small tags)" items=${p.chips} onChange=${(v) => up('chips', v)} addLabel="Add chip" />
         <${StrList} label="Feature cards (right side)" items=${p.features} onChange=${(v) => up('features', v)} addLabel="Add feature" />
-        <${MediaField} label="Product photo" hint="used in the hero, cart and cards — or make it from the 3D bottle" value=${p.image} defaultBg=${true} onChange=${(v) => up('image', v)} />
+        <${MediaField} label="Product photo" hint="used in the hero, cart and cards — or make it from the 3D bottle" value=${p.image} defaultBg=${true} onChange=${(v) => { up('image', v); if (v && !bo.photo) readShape(v, 'product photo'); }} />
         <h3 style="margin:10px 0">Colours on the website</h3>
         <div class="grid g3"><${Color} label="Background" value=${p.colors.bg} onChange=${(v) => up('colors.bg', v)} /><${Color} label="Accent" value=${p.colors.acc} onChange=${(v) => up('colors.acc', v)} /><${Color} label="Hero glow" value=${p.colors.tint} onChange=${(v) => up('colors.tint', v)} />
           <${Color} label="Arch dark" value=${p.colors.c1} onChange=${(v) => up('colors.c1', v)} /><${Color} label="Arch light" value=${p.colors.c2} onChange=${(v) => up('colors.c2', v)} /></div>
@@ -319,8 +321,9 @@ function ProductEditor({ p: init, onClose, onSaved }) {
           <button class="btn sm g" disabled=${snap} onClick=${useSnapshot}>${snap ? 'Saving…' : 'Use as product photo'}</button></div>
         <div class="card" style="background:#fffafc">
           <h3 style="margin-bottom:6px">3D Bottle Builder</h3>
-          <p class="small muted" style="margin:0 0 12px">① Upload a photo of the bottle <b>without its label</b>, taken straight from the side on a plain light background. The shape, cap and colours are read from it.<br />② Upload the flat label strip — it wraps around the bottle.</p>
-          <${MediaField} label="① Bottle photo" hint="no label" value=${bo.photo} onChange=${(v) => { up('bottle.photo', v); readShape(v); }} />
+          <p class="small muted" style="margin:0 0 12px">The 3D bottle copies the shape, cap and colours of your <b>product photo (mockup)</b> automatically. For an even closer match you can add a photo of the bottle <b>without its label</b> (straight from the side, plain light background) in ①.<br />② Upload the flat label strip — it wraps around the bottle.</p>
+          ${p.image ? html`<div class="row" style="margin:0 0 12px"><button class="btn sm" onClick=${() => readShape(p.image, 'product photo')}>Copy shape from the product photo</button></div>` : null}
+          <${MediaField} label="① Bottle photo" hint="optional — without the label" value=${bo.photo} onChange=${(v) => { up('bottle.photo', v); readShape(v); }} />
           ${bo.photo ? html`<div class="row" style="margin:-4px 0 12px"><button class="btn sm" onClick=${() => readShape(bo.photo)}>Read shape again</button>${sh ? html`<${Tog} label="Use the shape from the photo" value=${bo.useShape !== false} onChange=${(v) => up('bottle.useShape', v)} />` : null}</div>` : null}
           ${reading ? html`<p class="small" style="margin:-4px 0 12px;color:var(--ok)">${reading}</p>` : null}
           <${MediaField} label="② Label" hint="the full flat label strip" value=${p.label} onChange=${(v) => up('label', v)} />
