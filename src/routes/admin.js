@@ -97,6 +97,15 @@ router.post('/content/revisions/:id/restore', auth.requireAdmin('owner'), async 
 });
 
 /* ---------- products ---------- */
+// Bottle outline read from a photo in the admin (numbers only, limited size)
+function cleanShape(s) {
+  if (!s || !Array.isArray(s.pts) || s.pts.length < 6) return null;
+  const n = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
+  const pts = s.pts.slice(0, 200).map((p) => [n(p?.[0], 0, 5), n(p?.[1], 0, 50)]);
+  const H = n(s.H, 0.5, 50);
+  return { pts, H, capY: n(s.capY, 0, H), labelY0: n(s.labelY0, 0, H), labelY1: n(s.labelY1, 0, H) };
+}
+
 function productInput(b) {
   const name = str(b.name, 160);
   if (!name) throw Object.assign(new Error('Product name is required'), { status: 400 });
@@ -111,6 +120,11 @@ function productInput(b) {
       cap: /^#[0-9a-f]{6}$/i.test(b.bottle?.cap) ? b.bottle.cap : '#f4f4f4',
       capMetal: Math.max(0, Math.min(1, Number(b.bottle?.capMetal) || 0)),
       front: Math.max(0, Math.min(1, Number(b.bottle?.front ?? 0.5))),
+      labelScale: Math.max(0.3, Math.min(2.5, Number(b.bottle?.labelScale) || 1)),
+      labelOffset: Math.max(-0.5, Math.min(0.5, Number(b.bottle?.labelOffset) || 0)),
+      photo: str(b.bottle?.photo, 400),
+      useShape: b.bottle?.useShape !== false,
+      shape: cleanShape(b.bottle?.shape),
     },
   };
   return { sku: str(b.sku, 60) || name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 40), name, price: money(b.price), old_price: b.old_price ? money(b.old_price) : null, active: b.active === false ? 0 : 1, data };

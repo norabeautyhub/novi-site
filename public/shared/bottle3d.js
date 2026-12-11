@@ -1,7 +1,12 @@
 /* NOVI 3D bottle — a label-wrapped bottle rendered with Three.js (window.THREE).
    Used by the website (products section) and the admin product editor (live preview).
-   const b = NoviBottle3D.create(containerEl, { label, body, cap, capMetal, front });
-   b.spin = radians; b.render(timeSeconds); b.update({...}); b.dispose(); */
+
+   const b = NoviBottle3D.create(containerEl, { label, body, cap, capMetal, front, shape, labelScale, labelOffset });
+   b.spin = radians; b.render(timeSeconds); b.update({...}); await b.snapshot(); b.dispose();
+
+   shape (optional) comes from NoviBottle3D.analyzePhoto(url): the real outline of a bottle photo
+   { pts:[[r,y]…] (r: radius, body = 1; y: height from the bottom, same units), H, capY, labelY0, labelY1 }.
+   Without a shape a standard capsule bottle is drawn. */
 (function () {
   const ok = () => { try { const c = document.createElement('canvas'); return !!(window.THREE && (c.getContext('webgl2') || c.getContext('webgl'))); } catch (e) { return false; } };
 
@@ -14,12 +19,20 @@
     const pm = new T.PMREMGenerator(renderer);
     const t = pm.fromScene(s, 0.04).texture; pm.dispose(); return t;
   }
-  function capBump() {
+  function capBump(repeat) {
     const T = window.THREE;
     const c = document.createElement('canvas'); c.width = 256; c.height = 8;
     const x = c.getContext('2d');
     for (let i = 0; i < 256; i += 4) { x.fillStyle = i % 8 ? '#fff' : '#777'; x.fillRect(i, 0, 4, 8); }
-    const t = new T.CanvasTexture(c); t.wrapS = T.RepeatWrapping; t.repeat.set(10, 1); return t;
+    const t = new T.CanvasTexture(c); t.wrapS = T.RepeatWrapping; t.repeat.set(repeat || 10, 1); return t;
+  }
+  const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  const validShape = (s) => s && Array.isArray(s.pts) && s.pts.length >= 6 && num(s.H, 0) > 0.5 && num(s.capY, 0) > 0;
+  // radius of the shape at height y (linear between points)
+  function rAt(pts, y) {
+    if (y <= pts[0][1]) return pts[0][0];
+    for (let i = 1; i < pts.length; i++) if (pts[i][1] >= y) { const a = pts[i - 1], b = pts[i]; const t = (y - a[1]) / ((b[1] - a[1]) || 1); return a[0] + (b[0] - a[0]) * t; }
+    return pts[pts.length - 1][0];
   }
 
   function create(stage, opts) {
@@ -37,42 +50,68 @@
     const key = new T.DirectionalLight(0xffffff, 1.6); key.position.set(-4, 5, 6); scene.add(key);
     const rim = new T.DirectionalLight(0xffe6b0, 1.1); rim.position.set(5, 2, -4); scene.add(rim);
     const grp = new T.Group(); scene.add(grp);
-    const b = { stage, renderer, scene, cam, grp, spin: 0, drag: 0, tilt: 0, tiltT: 0, H: 4, ready: false, opts: { ...opts } };
+    const b = { stage, renderer, scene, cam, grp, spin: 0, drag: 0, tilt: 0, tiltT: 0, H: 4, W: 1, ready: false, opts: { ...opts }, tex: null };
     let loadId = 0;
 
     function clear() {
-      while (grp.children.length) { const m = grp.children.pop(); m.geometry?.dispose(); if (m.material) { m.material.map?.dispose(); m.material.bumpMap?.dispose(); m.material.dispose(); } }
+      while (grp.children.length) { const m = grp.children.pop(); m.geometry?.dispose(); if (m.material) { if (m.material.map && m.material.map !== b.tex) m.material.map.dispose(); m.material.bumpMap?.dispose(); m.material.dispose(); } }
     }
-    function build(tex) {
+    const bodyMat = (o) => new T.MeshPhysicalMaterial({ color: o.body || '#f4f4f4', roughness: 0.28, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.12, side: T.DoubleSide });
+    const capMat = (o, rep) => { const metal = num(o.capMetal, 0); return new T.MeshPhysicalMaterial({ color: o.cap || '#f4f4f4', roughness: metal ? 0.25 : 0.45, metalness: metal, bumpMap: capBump(rep), bumpScale: 0.6, clearcoat: 0.4, side: T.DoubleSide }); };
+    function labelMesh(tex, radius, height, centerY) {
+      const m = new T.Mesh(new T.CylinderGeometry(radius, radius, height, 128, 1, true, -Math.PI, Math.PI * 2), new T.MeshPhysicalMaterial({ map: tex, roughness: 0.42, clearcoat: 0.6, clearcoatRoughness: 0.25, envMapIntensity: 0.55 }));
+      m.position.y = centerY; m.name = 'label'; return m;
+    }
+
+    function build() {
       clear();
-      const o = b.opts;
+      const o = b.opts, tex = b.tex;
       let asp = 3.4;
       if (tex) {
         tex.colorSpace = T.SRGBColorSpace; tex.wrapS = T.RepeatWrapping;
         tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-        tex.offset.x = (Number(o.front) || 0.5) - 0.5; tex.needsUpdate = true;
-        asp = Math.max(1.4, Math.min(6, tex.image.width / tex.image.height));
+        tex.offset.x = num(o.front, 0.5) - 0.5; tex.needsUpdate = true;
+        asp = Math.max(1.2, Math.min(8, tex.image.width / tex.image.height));
       }
-      const R = 1, LH = (2 * Math.PI * R) / asp, bodyH = LH + 0.34;
-      const pts = [[0, 0], [0.9, 0], [0.985, 0.04], [1, 0.12], [1, bodyH], [0.985, bodyH + 0.12], [0.92, bodyH + 0.24], [0.8, bodyH + 0.31], [0.72, bodyH + 0.34], [0.72, bodyH + 0.46]].map((a) => new T.Vector2(a[0], a[1]));
-      grp.add(new T.Mesh(new T.LatheGeometry(pts, 96), new T.MeshPhysicalMaterial({ color: o.body || '#f4f4f4', roughness: 0.28, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.12 })));
-      if (tex) {
-        const lab = new T.Mesh(new T.CylinderGeometry(R + 0.006, R + 0.006, LH, 128, 1, true, -Math.PI, Math.PI * 2), new T.MeshPhysicalMaterial({ map: tex, roughness: 0.42, clearcoat: 0.6, clearcoatRoughness: 0.25, envMapIntensity: 0.55 }));
-        lab.position.y = 0.17 + LH / 2; grp.add(lab);
+      const scale = Math.max(0.3, Math.min(2.5, num(o.labelScale, 1)));
+      const shift = Math.max(-0.5, Math.min(0.5, num(o.labelOffset, 0)));
+      const s = o.useShape !== false && validShape(o.shape) ? o.shape : null;
+
+      if (s) {
+        /* ----- bottle from the photo outline ----- */
+        const pts = s.pts.map((p) => [Math.max(0.02, num(p[0], 1)), num(p[1], 0)]).sort((a, c) => a[1] - c[1]);
+        const H = num(s.H, pts[pts.length - 1][1]), capY = Math.min(H - 0.05, Math.max(0.2, num(s.capY, H * 0.8)));
+        const bodyP = [[0, 0], ...pts.filter((p) => p[1] < capY), [rAt(pts, capY), capY], [0, capY]];
+        const capP = [[0, capY - 0.002], [rAt(pts, capY) * 1.01, capY - 0.002], ...pts.filter((p) => p[1] > capY).map((p) => [p[0] * 1.01, p[1]]), [0, H]];
+        grp.add(new T.Mesh(new T.LatheGeometry(bodyP.map((a) => new T.Vector2(a[0], a[1])), 96), bodyMat(o)));
+        grp.add(new T.Mesh(new T.LatheGeometry(capP.map((a) => new T.Vector2(a[0], a[1])), 96), capMat(o, 12)));
+        if (tex) {
+          const y0 = num(s.labelY0, 0.15), y1 = num(s.labelY1, capY * 0.85);
+          const mid = (y0 + y1) / 2 + shift * H;
+          const rL = rAt(pts, mid) * 1.008;
+          const h = Math.min(H, ((2 * Math.PI * rL) / asp) * scale);
+          grp.add(labelMesh(tex, rL, h, mid));
+        }
+        b.H = H; b.W = Math.max(...pts.map((p) => p[0]));
+      } else {
+        /* ----- standard capsule bottle ----- */
+        const R = 1, LH = (2 * Math.PI * R) / asp, bodyH = LH + 0.34;
+        const pts = [[0, 0], [0.9, 0], [0.985, 0.04], [1, 0.12], [1, bodyH], [0.985, bodyH + 0.12], [0.92, bodyH + 0.24], [0.8, bodyH + 0.31], [0.72, bodyH + 0.34], [0.72, bodyH + 0.46]].map((a) => new T.Vector2(a[0], a[1]));
+        grp.add(new T.Mesh(new T.LatheGeometry(pts, 96), bodyMat(o)));
+        if (tex) grp.add(labelMesh(tex, R + 0.006, LH * scale, 0.17 + LH / 2 + shift * bodyH));
+        const capH = 0.86;
+        const cap = new T.Mesh(new T.CylinderGeometry(0.86, 0.86, capH, 96, 1, false), capMat(o, 10));
+        cap.position.y = bodyH + 0.38 + capH / 2; grp.add(cap);
+        b.H = bodyH + 0.38 + capH; b.W = 1;
       }
-      const capH = 0.86, metal = Number(o.capMetal) || 0;
-      const cap = new T.Mesh(new T.CylinderGeometry(0.86, 0.86, capH, 96, 1, false), new T.MeshPhysicalMaterial({ color: o.cap || '#f4f4f4', roughness: metal ? 0.25 : 0.45, metalness: metal, bumpMap: capBump(), bumpScale: 0.6, clearcoat: 0.4 }));
-      cap.position.y = bodyH + 0.38 + capH / 2; grp.add(cap);
-      const top = new T.Mesh(new T.CircleGeometry(0.86, 64), new T.MeshPhysicalMaterial({ color: o.cap || '#f4f4f4', roughness: 0.35, metalness: metal }));
-      top.rotation.x = -Math.PI / 2; top.position.y = bodyH + 0.38 + capH + 0.001; grp.add(top);
-      b.H = bodyH + 0.38 + capH; grp.position.y = -b.H / 2;
+      grp.position.y = -b.H / 2;
       b.ready = true; fit();
       if (o.onReady) o.onReady(b);
     }
     function load() {
       const id = ++loadId;
-      if (!b.opts.label) { build(null); return; }
-      new T.TextureLoader().load(b.opts.label, (t) => { if (id === loadId) build(t); else t.dispose(); }, undefined, () => { if (id === loadId) build(null); });
+      if (!b.opts.label) { if (b.tex) b.tex.dispose(); b.tex = null; build(); return; }
+      new T.TextureLoader().load(b.opts.label, (t) => { if (id !== loadId) { t.dispose(); return; } if (b.tex) b.tex.dispose(); b.tex = t; build(); }, undefined, () => { if (id === loadId) { b.tex = null; build(); } });
     }
     function fit() {
       const w = stage.clientWidth, h = stage.clientHeight;
@@ -80,7 +119,7 @@
       renderer.setSize(w, h, false);
       cam.aspect = w / h;
       const f = 2 * Math.tan(T.MathUtils.degToRad(cam.fov / 2));
-      cam.position.set(0, 0.15, Math.max((b.H * 1.18) / f, 2.6 / cam.aspect / f));
+      cam.position.set(0, 0.15, Math.max((b.H * 1.18) / f, (2.6 * b.W) / cam.aspect / f));
       cam.lookAt(0, 0, 0); cam.updateProjectionMatrix();
     }
     b.fit = fit;
@@ -94,12 +133,42 @@
     };
     b.update = (o) => {
       const needLoad = o.label !== undefined && o.label !== b.opts.label;
-      const needBuild = ['body', 'cap', 'capMetal', 'front'].some((k) => o[k] !== undefined && o[k] !== b.opts[k]);
+      const keys = ['body', 'cap', 'capMetal', 'front', 'labelScale', 'labelOffset', 'useShape'];
+      const needBuild = keys.some((k) => o[k] !== undefined && o[k] !== b.opts[k]) || (o.shape !== undefined && JSON.stringify(o.shape) !== JSON.stringify(b.opts.shape));
       Object.assign(b.opts, o);
-      if (needLoad) load();
-      else if (needBuild) { const lab = grp.children[1]?.material?.map; if (lab) { const img = lab.image; const t = new T.Texture(img); t.needsUpdate = true; build(t); } else build(null); }
+      if (needLoad) load(); else if (needBuild) build();
     };
-    b.dispose = () => { clear(); renderer.dispose(); renderer.domElement.remove(); ro.disconnect(); };
+    // Front view of the bottle as a transparent image (Blob, webp), cropped to the bottle.
+    b.snapshot = (height = 1400) => new Promise((resolve, reject) => {
+      if (!b.ready) return reject(new Error('The 3D bottle is not ready yet'));
+      const W0 = stage.clientWidth, H0 = stage.clientHeight, pr = renderer.getPixelRatio();
+      const w = Math.round(height * 0.8), h = height;
+      const keep = { spin: b.spin, drag: b.drag, tilt: b.tilt, rz: grp.rotation.z };
+      renderer.setPixelRatio(1); renderer.setSize(w, h, false); cam.aspect = w / h;
+      const f = 2 * Math.tan(T.MathUtils.degToRad(cam.fov / 2));
+      cam.position.set(0, 0.15, Math.max((b.H * 1.08) / f, (2.4 * b.W) / cam.aspect / f)); cam.lookAt(0, 0, 0); cam.updateProjectionMatrix();
+      grp.rotation.set(0.06, 0, 0);
+      renderer.render(scene, cam);
+      const url = renderer.domElement.toDataURL('image/png');
+      renderer.setPixelRatio(pr); b.spin = keep.spin; b.drag = keep.drag; b.tilt = keep.tilt;
+      renderer.setSize(W0, H0, false); fit();
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+        const d = x.getImageData(0, 0, w, h).data;
+        let x0 = w, y0 = h, x1 = 0, y1 = 0;
+        for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) if (d[(yy * w + xx) * 4 + 3] > 8) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
+        if (x1 <= x0) return reject(new Error('Nothing to capture'));
+        const pad = 12, cw = x1 - x0 + pad * 2, ch = y1 - y0 + pad * 2;
+        const o = document.createElement('canvas'); o.width = cw; o.height = ch;
+        o.getContext('2d').drawImage(c, x0 - pad, y0 - pad, cw, ch, 0, 0, cw, ch);
+        o.toBlob((bl) => (bl ? resolve(bl) : reject(new Error('Could not create the image'))), 'image/webp', 0.92);
+      };
+      img.onerror = () => reject(new Error('Could not create the image'));
+      img.src = url;
+    });
+    b.dispose = () => { clear(); if (b.tex) b.tex.dispose(); renderer.dispose(); renderer.domElement.remove(); ro.disconnect(); };
 
     const ro = new ResizeObserver(fit); ro.observe(stage);
     let down = null;
@@ -114,5 +183,103 @@
     load();
     return b;
   }
-  window.NoviBottle3D = { create, supported: ok };
+
+  /* ---------- read a bottle's shape, cap and colours from a photo ---------- */
+  const hex = (c) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+  const dist = (a, c) => Math.sqrt((a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2 + (a[2] - c[2]) ** 2);
+  function median(list) {
+    if (!list.length) return [240, 240, 240];
+    const m = (k) => { const v = list.map((c) => c[k]).sort((a, c) => a - c); return v[v.length >> 1]; };
+    return [m(0), m(1), m(2)];
+  }
+  function analyzePhoto(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onerror = () => reject(new Error('Could not open the photo'));
+      img.onload = () => {
+        try {
+          const sc = Math.min(1, 700 / img.naturalHeight, 700 / img.naturalWidth);
+          const w = Math.max(20, Math.round(img.naturalWidth * sc)), h = Math.max(20, Math.round(img.naturalHeight * sc));
+          const c = document.createElement('canvas'); c.width = w; c.height = h;
+          const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, w, h);
+          const p = x.getImageData(0, 0, w, h).data;
+          const px = (i) => [p[i * 4], p[i * 4 + 1], p[i * 4 + 2]];
+          // background colour from the corners
+          const corners = [];
+          for (const [cx, cy] of [[0, 0], [w - 6, 0], [0, h - 6], [w - 6, h - 6]]) for (let yy = cy; yy < cy + 6; yy++) for (let xx = cx; xx < cx + 6; xx++) { const i = yy * w + xx; if (p[i * 4 + 3] > 20) corners.push(px(i)); }
+          const bg = median(corners);
+          // a plain, even background lets us use a tight threshold (white bottle on a light background)
+          const spread = corners.length ? Math.sqrt(corners.reduce((s, c) => s + dist(c, bg) ** 2, 0) / corners.length) : 0;
+          const thr = Math.max(11, Math.min(40, spread * 4 + 9));
+          // flood the background in from the edges
+          const isBg = new Uint8Array(w * h), st = [];
+          const bgLike = (i) => p[i * 4 + 3] < 25 || dist(px(i), bg) < thr;
+          for (let i = 0; i < w; i++) st.push(i, (h - 1) * w + i);
+          for (let j = 0; j < h; j++) st.push(j * w, j * w + w - 1);
+          while (st.length) { const i = st.pop(); if (isBg[i] || !bgLike(i)) continue; isBg[i] = 1; const xx = i % w, yy = (i / w) | 0; if (xx > 0) st.push(i - 1); if (xx < w - 1) st.push(i + 1); if (yy > 0) st.push(i - w); if (yy < h - 1) st.push(i + w); }
+          // width of the bottle on every row
+          const L = new Int32Array(h).fill(-1), Rr = new Int32Array(h).fill(-1);
+          for (let yy = 0; yy < h; yy++) { let a = -1, bb = -1; for (let xx = 0; xx < w; xx++) if (!isBg[yy * w + xx]) { if (a < 0) a = xx; bb = xx; } L[yy] = a; Rr[yy] = bb; }
+          const half = Array.from({ length: h }, (_, yy) => (L[yy] >= 0 ? (Rr[yy] - L[yy] + 1) / 2 : 0));
+          const maxW = Math.max(...half);
+          if (maxW < 8) throw new Error('Could not find the bottle in the photo. Use a photo with a plain, light background.');
+          let top = 0, bot = h - 1;
+          while (top < h && half[top] < maxW * 0.08) top++;
+          while (bot > top && half[bot] < maxW * 0.08) bot--;
+          const rowsH = bot - top + 1;
+          if (rowsH < 20) throw new Error('The bottle in the photo is too small');
+          // smooth the widths (median of 5 rows)
+          const sm = half.map((_, yy) => { const v = []; for (let k = -2; k <= 2; k++) { const q = Math.min(bot, Math.max(top, yy + k)); v.push(half[q]); } return v.sort((a, c) => a - c)[2]; });
+          const body = [...sm.slice(top, bot + 1)].sort((a, c) => a - c)[Math.floor(rowsH * 0.9)] || maxW;
+          // average colour of the middle band of each row
+          const rowCol = new Array(h).fill(null);
+          for (let yy = top; yy <= bot; yy++) {
+            const cx = (L[yy] + Rr[yy]) / 2, hw = Math.max(1, (Rr[yy] - L[yy]) * 0.3);
+            let r = 0, g = 0, bl = 0, n = 0;
+            for (let xx = Math.round(cx - hw); xx <= Math.round(cx + hw); xx++) { const i = yy * w + xx; if (xx < 0 || xx >= w || isBg[i]) continue; r += p[i * 4]; g += p[i * 4 + 1]; bl += p[i * 4 + 2]; n++; }
+            rowCol[yy] = n ? [r / n, g / n, bl / n] : null;
+          }
+          const meanRows = (a, z) => { let r = 0, g = 0, bl = 0, n = 0; for (let yy = Math.max(top, a); yy <= Math.min(bot, z); yy++) if (rowCol[yy]) { r += rowCol[yy][0]; g += rowCol[yy][1]; bl += rowCol[yy][2]; n++; } return n ? [r / n, g / n, bl / n] : null; };
+          // cap = strongest colour/width change in the top 60% of the bottle
+          const k = Math.max(3, Math.round(rowsH * 0.025));
+          let capRow = -1, best = 0;
+          for (let yy = top + k; yy < top + rowsH * 0.6; yy++) {
+            const a = meanRows(yy - k, yy - 1), c2 = meanRows(yy + 1, yy + k);
+            if (!a || !c2) continue;
+            const wA = (sm[yy - k] + sm[yy - 1]) / 2, wB = (sm[yy + 1] + sm[yy + k]) / 2;
+            const score = dist(a, c2) + Math.abs(wA - wB) / body * 60;
+            if (score > best) { best = score; capRow = yy; }
+          }
+          if (best < 22 || capRow < 0) {
+            // no clear colour change: the cap starts where the neck narrows most, going up from the middle
+            capRow = top + Math.round(rowsH * 0.2);
+            for (let yy = top + Math.round(rowsH * 0.5); yy > top; yy--) if (sm[yy] < body * 0.82) { capRow = yy; break; }
+          }
+          const yOf = (row) => (bot - row) / body;
+          // label zone = the longest straight part of the body (below the cap)
+          let runA = -1, runB = -1, curA = -1;
+          for (let yy = bot; yy >= capRow; yy--) {
+            const straight = sm[yy] >= body * 0.95;
+            if (straight && curA < 0) curA = yy;
+            if ((!straight || yy === capRow) && curA >= 0) { const end = straight ? yy : yy + 1; if (curA - end > runA - runB) { runA = curA; runB = end; } curA = -1; }
+          }
+          if (runA < 0) { runA = bot - Math.round(rowsH * 0.08); runB = capRow + Math.round((bot - capRow) * 0.25); }
+          const inset = Math.round((runA - runB) * 0.04);
+          // outline points from the bottom up
+          const N = 64, pts = [];
+          for (let i = 0; i <= N; i++) { const row = Math.round(bot - (rowsH - 1) * (i / N)); pts.push([+(sm[row] / body).toFixed(4), +yOf(row).toFixed(4)]); }
+          const bodyCol = median(Array.from({ length: Math.max(1, runA - runB) }, (_, i) => rowCol[runB + i]).filter(Boolean));
+          const capCol = median(Array.from({ length: Math.max(1, capRow - top) }, (_, i) => rowCol[top + i]).filter(Boolean));
+          resolve({
+            shape: { pts, H: +yOf(top).toFixed(4), capY: +yOf(capRow).toFixed(4), labelY0: +yOf(runA - inset).toFixed(4), labelY1: +yOf(runB + inset).toFixed(4) },
+            body: hex(bodyCol), cap: hex(capCol), confident: best >= 22,
+          });
+        } catch (e) { reject(e); }
+      };
+      img.src = src;
+    });
+  }
+
+  window.NoviBottle3D = { create, supported: ok, analyzePhoto };
 })();

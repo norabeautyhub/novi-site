@@ -19,6 +19,14 @@ const FONTS = { heading: ['Playfair Display', 'Cormorant Garamond', 'Lora', 'Mar
 const ICONS = ['truck', 'chat', 'leaf', 'user', 'heart', 'star', 'shield', 'gift', 'clock'];
 const SEC_NAMES = { hero: 'Hero (top banner)', marquee: 'Gold ribbon', story: 'Story', products: 'Products', ingredients: 'Ingredients', why: 'Why choose us', order: 'Order section' };
 
+const TEXT_GROUPS = [
+  ['Buttons', [['addToCart', 'Add to cart'], ['orderWhatsApp', 'Order on WhatsApp'], ['orderShort', 'Order'], ['whatsappBtn', 'WhatsApp'], ['viewCart', 'View cart'], ['orderNow', 'Order now'], ['added', 'added to your cart']]],
+  ['Cart', [['cartTitle', 'Your cart'], ['cartEmpty', 'Your cart is empty.'], ['browse', 'Browse products'], ['checkout', 'Checkout'], ['remove', 'Remove'], ['subtotal', 'Subtotal'], ['delivery', 'Delivery'], ['free', 'Free'], ['total', 'Total']]],
+  ['Checkout form', [['detailsTitle', 'Delivery details'], ['fName', 'Full name'], ['fPhone', 'Phone'], ['fPhonePh', '07X XXX XXXX'], ['fWhatsapp', 'WhatsApp (if different)'], ['fWhatsappPh', 'Optional'], ['fAddress', 'Delivery address'], ['fCity', 'City'], ['fDistrict', 'District'], ['fChoose', 'Choose…'], ['fNote', 'Note (optional)'], ['fNotePh', 'Landmark, best time to call…'], ['payment', 'Payment'], ['placeOrder', 'Place order'], ['placing', 'Placing order…'], ['backToCart', 'Back to cart'], ['orderError', 'Could not place the order. Please try again.'], ['offline', 'No connection. Please check your internet and try again.']]],
+  ['After the order', [['orderPlaced', 'Order placed'], ['thanks', 'Thank you!'], ['confirmWhatsApp', 'Confirm on WhatsApp'], ['continueShopping', 'Continue shopping']]],
+  ['Other words on the page', [['callLine', 'Prefer to call?'], ['dragTurn', 'Drag to turn'], ['scrollHint', 'SCROLL'], ['scrollGo', 'Scroll'], ['visit', 'Visit'], ['contact', 'Contact'], ['whatsappUs', 'WhatsApp us']]],
+  ['WhatsApp messages', [['waGeneral', 'Hi NOVI! I would like to know more about your products.'], ['waProduct', 'Hi NOVI! I would like to order {product} ({price}).'], ['waPlaced', 'Hi NOVI! I placed order {order}.']]],
+];
 let toastSet;
 const toast = (msg, err) => toastSet && toastSet((t) => [...t, { id: Math.random(), msg, err }]);
 function Toasts() {
@@ -244,48 +252,87 @@ function Products({ user }) {
         <td class="n"><button class="btn sm ic" title="Move up" onClick=${() => mv(i, -1)}>↑</button> <button class="btn sm ic" title="Move down" onClick=${() => mv(i, 1)}>↓</button> <button class="btn sm" onClick=${() => setEdit(clone(p))}>Edit</button>${user.role === 'owner' ? html` <button class="btn sm ic d" title="Delete" onClick=${() => del(p)}>✕</button>` : null}</td></tr>`)}</table></div>`}</div>
     ${edit ? html`<${ProductEditor} p=${edit} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); load(); }} />` : null}`;
 }
-function Bottle3DPreview({ p }) {
+function Bottle3DPreview({ p, onBottle }) {
   const ref = useRef(); const bRef = useRef();
+  const bo = p.bottle;
+  const opts = () => ({ label: p.label, body: bo.body, cap: bo.cap, capMetal: Number(bo.capMetal), front: Number(bo.front), labelScale: Number(bo.labelScale ?? 1), labelOffset: Number(bo.labelOffset ?? 0), shape: bo.shape || null, useShape: bo.useShape !== false });
   useEffect(() => {
-    if (!window.NoviBottle3D) return;
-    const b = NoviBottle3D.create(ref.current, { label: p.label, body: p.bottle.body, cap: p.bottle.cap, capMetal: p.bottle.capMetal, front: p.bottle.front });
-    bRef.current = b; if (!b) return;
+    if (!window.NoviBottle3D || !NoviBottle3D.supported()) return;
+    const b = NoviBottle3D.create(ref.current, opts());
+    bRef.current = b; onBottle && onBottle(b); if (!b) return;
     let raf, auto = true; const t0 = performance.now();
     const loop = (t) => { if (auto) b.spin = Math.sin((t - t0) / 1600) * 1.2; b.render(t / 1000); raf = requestAnimationFrame(loop); };
     raf = requestAnimationFrame(loop);
     const stop = () => { auto = false; }; ref.current.addEventListener('pointerdown', stop);
     return () => { cancelAnimationFrame(raf); b.dispose(); };
   }, []);
-  useEffect(() => { bRef.current?.update({ label: p.label, body: p.bottle.body, cap: p.bottle.cap, capMetal: Number(p.bottle.capMetal), front: Number(p.bottle.front) }); }, [p.label, p.bottle.body, p.bottle.cap, p.bottle.capMetal, p.bottle.front]);
+  useEffect(() => { bRef.current?.update(opts()); }, [p.label, bo.body, bo.cap, bo.capMetal, bo.front, bo.labelScale, bo.labelOffset, JSON.stringify(bo.shape), bo.useShape]);
   if (!window.NoviBottle3D || !NoviBottle3D.supported()) return html`<div class="pv3d muted" style="display:grid;place-items:center">3D preview is not supported in this browser.</div>`;
   return html`<div class="pv3d" ref=${ref} style=${'--pbg:' + p.colors.bg}></div>`;
 }
+const pct = (v) => Math.round(Number(v) * 100) + '%';
 function ProductEditor({ p: init, onClose, onSaved }) {
-  const [p, setP] = useState(init); const [busy, setBusy] = useState(false);
-  const up = (path, v) => setP((x) => { const y = clone(x); let t = y; const k = path.split('.'); k.slice(0, -1).forEach((s) => { t = t[s]; }); t[k.at(-1)] = v; return y; });
+  const [p, setP] = useState(() => { const x = clone(init); x.bottle = { labelScale: 1, labelOffset: 0, useShape: true, photo: '', shape: null, ...x.bottle }; return x; });
+  const [busy, setBusy] = useState(false); const [reading, setReading] = useState(''); const [snap, setSnap] = useState(false);
+  const bottle = useRef();
+  const up = (path, v) => setP((x) => { const y = clone(x); let t = y; const k = path.split('.'); k.slice(0, -1).forEach((s) => { t[s] = t[s] || {}; t = t[s]; }); t[k.at(-1)] = v; return y; });
   const save = async () => { setBusy(true); try { await run(() => api(p.id ? '/products/' + p.id : '/products', { method: p.id ? 'PUT' : 'POST', body: p }), 'Product saved'); onSaved(); } finally { setBusy(false); } };
+  const readShape = async (url) => {
+    if (!url || !window.NoviBottle3D?.analyzePhoto) return;
+    setReading('Reading the bottle shape…');
+    try {
+      const r = await NoviBottle3D.analyzePhoto(url);
+      setP((x) => ({ ...x, bottle: { ...x.bottle, shape: r.shape, body: r.body, cap: r.cap, useShape: true, labelOffset: 0 } }));
+      setReading(r.confident ? 'Shape, cap and colours read from the photo ✓' : 'Shape read ✓ — the cap edge was not clear, check "Where the cap starts" below');
+    } catch (e) { setReading(''); toast(e.message, true); }
+  };
+  const useSnapshot = async () => {
+    if (!bottle.current) return;
+    setSnap(true);
+    try {
+      const blob = await bottle.current.snapshot(1400);
+      const fd = new FormData(); fd.append('file', new File([blob], (p.sku || 'bottle') + '-3d.webp', { type: 'image/webp' })); fd.append('name', (p.name || 'Bottle') + ' — 3D render');
+      const r = await api('/media', { method: 'POST', form: fd });
+      up('image', r.media.url); toast('3D bottle saved as the product photo');
+    } catch (e) { toast(e.message, true); } finally { setSnap(false); }
+  };
+  const bo = p.bottle, sh = bo.shape;
+  const capFrac = sh ? sh.capY / sh.H : 0;
   return html`<${Modal} size="xw" title=${p.id ? 'Edit ' + p.name : 'New product'} onClose=${onClose} foot=${html`<button class="btn" onClick=${onClose}>Cancel</button><button class="btn p" disabled=${busy || !p.name} onClick=${save}>Save product</button>`}>
     <div class="grid g2">
       <div>
-        <div class="grid g2"><${Text} label="Product name" value=${p.name} onChange=${(v) => up('name', v)} /><${Text} label="SKU / code" hint="used by NoviTech WA" value=${p.sku} onChange=${(v) => up('sku', v)} /></div>
+        <div class="grid g2"><${Text} label="Product name" value=${p.name} onChange=${(v) => up('name', v)} /><${Text} label="SKU / code" value=${p.sku} onChange=${(v) => up('sku', v)} /></div>
         <div class="grid g2"><${Text} label="Price (Rs.)" type="number" value=${p.price} onChange=${(v) => up('price', v)} /><${Text} label="Old price (Rs.)" hint="shown crossed out" type="number" value=${p.old_price ?? ''} onChange=${(v) => up('old_price', v === '' ? null : v)} /></div>
         <${Text} label="Small line above the name" value=${p.kicker} onChange=${(v) => up('kicker', v)} ph="e.g. NOVI · DAY TIME" />
         <${Text} label="Description" multi value=${p.lead} onChange=${(v) => up('lead', v)} />
         <${StrList} label="Chips (small tags)" items=${p.chips} onChange=${(v) => up('chips', v)} addLabel="Add chip" />
         <${StrList} label="Feature cards (right side)" items=${p.features} onChange=${(v) => up('features', v)} addLabel="Add feature" />
-        <${Tog} label="Show on the website" value=${p.active} onChange=${(v) => up('active', v)} />
-      </div>
-      <div>
-        <${Bottle3DPreview} p=${p} />
-        <p class="small muted" style="margin:6px 0 12px">Live 3D preview — drag the bottle to turn it.</p>
-        <${MediaField} label="Product photo (mockup)" hint="used in hero, cart and grid" value=${p.image} defaultBg=${true} onChange=${(v) => up('image', v)} />
-        <${MediaField} label="Label for the 3D bottle" hint="the full flat label strip" value=${p.label} onChange=${(v) => up('label', v)} />
-        <${F} label=${'Label front position: ' + Math.round(p.bottle.front * 100) + '%'} hint="slide until the front of the label faces you"><input type="range" min="0" max="1" step="0.01" value=${p.bottle.front} onInput=${(e) => up('bottle.front', Number(e.target.value))} /><//>
-        <div class="grid g2"><${Color} label="Bottle colour" value=${p.bottle.body} onChange=${(v) => up('bottle.body', v)} /><${Color} label="Cap colour" value=${p.bottle.cap} onChange=${(v) => up('bottle.cap', v)} /></div>
-        <${F} label=${'Cap shine (metal): ' + Math.round(p.bottle.capMetal * 100) + '%'}><input type="range" min="0" max="1" step="0.05" value=${p.bottle.capMetal} onInput=${(e) => up('bottle.capMetal', Number(e.target.value))} /><//>
+        <${MediaField} label="Product photo" hint="used in the hero, cart and cards — or make it from the 3D bottle" value=${p.image} defaultBg=${true} onChange=${(v) => up('image', v)} />
         <h3 style="margin:10px 0">Colours on the website</h3>
         <div class="grid g3"><${Color} label="Background" value=${p.colors.bg} onChange=${(v) => up('colors.bg', v)} /><${Color} label="Accent" value=${p.colors.acc} onChange=${(v) => up('colors.acc', v)} /><${Color} label="Hero glow" value=${p.colors.tint} onChange=${(v) => up('colors.tint', v)} />
           <${Color} label="Arch dark" value=${p.colors.c1} onChange=${(v) => up('colors.c1', v)} /><${Color} label="Arch light" value=${p.colors.c2} onChange=${(v) => up('colors.c2', v)} /></div>
+        <${Tog} label="Show on the website" value=${p.active} onChange=${(v) => up('active', v)} />
+      </div>
+      <div>
+        <${Bottle3DPreview} p=${p} onBottle=${(b) => { bottle.current = b; }} />
+        <div class="row" style="margin:8px 0 14px"><span class="small muted">Live 3D preview — drag the bottle to turn it.</span><span class="sp"></span>
+          <button class="btn sm g" disabled=${snap} onClick=${useSnapshot}>${snap ? 'Saving…' : 'Use as product photo'}</button></div>
+        <div class="card" style="background:#fffafc">
+          <h3 style="margin-bottom:6px">3D Bottle Builder</h3>
+          <p class="small muted" style="margin:0 0 12px">① Upload a photo of the bottle <b>without its label</b>, taken straight from the side on a plain light background. The shape, cap and colours are read from it.<br />② Upload the flat label strip — it wraps around the bottle.</p>
+          <${MediaField} label="① Bottle photo" hint="no label" value=${bo.photo} onChange=${(v) => { up('bottle.photo', v); readShape(v); }} />
+          ${bo.photo ? html`<div class="row" style="margin:-4px 0 12px"><button class="btn sm" onClick=${() => readShape(bo.photo)}>Read shape again</button>${sh ? html`<${Tog} label="Use the shape from the photo" value=${bo.useShape !== false} onChange=${(v) => up('bottle.useShape', v)} />` : null}</div>` : null}
+          ${reading ? html`<p class="small" style="margin:-4px 0 12px;color:var(--ok)">${reading}</p>` : null}
+          <${MediaField} label="② Label" hint="the full flat label strip" value=${p.label} onChange=${(v) => up('label', v)} />
+          <${F} label=${'Label front: ' + pct(bo.front)} hint="turn the label until its front faces you"><input type="range" min="0" max="1" step="0.01" value=${bo.front} onInput=${(e) => up('bottle.front', Number(e.target.value))} /><//>
+          <div class="grid g2">
+            <${F} label=${'Label height: ' + pct(bo.labelScale)}><input type="range" min="0.5" max="1.6" step="0.01" value=${bo.labelScale} onInput=${(e) => up('bottle.labelScale', Number(e.target.value))} /><//>
+            <${F} label=${'Label up / down: ' + Math.round(bo.labelOffset * 100)}><input type="range" min="-0.3" max="0.3" step="0.005" value=${bo.labelOffset} onInput=${(e) => up('bottle.labelOffset', Number(e.target.value))} /><//></div>
+          ${sh && bo.useShape !== false ? html`<${F} label=${'Where the cap starts: ' + pct(capFrac)} hint="move if the cap colour starts in the wrong place"><input type="range" min="0.4" max="0.98" step="0.005" value=${capFrac} onInput=${(e) => up('bottle.shape', { ...sh, capY: +(Number(e.target.value) * sh.H).toFixed(4) })} /><//>` : null}
+          <div class="grid g2"><${Color} label="Bottle colour" value=${bo.body} onChange=${(v) => up('bottle.body', v)} /><${Color} label="Cap colour" value=${bo.cap} onChange=${(v) => up('bottle.cap', v)} /></div>
+          <${F} label=${'Cap shine (metal): ' + pct(bo.capMetal)}><input type="range" min="0" max="1" step="0.05" value=${bo.capMetal} onInput=${(e) => up('bottle.capMetal', Number(e.target.value))} /><//>
+          <p class="small muted" style="margin:0">Works best for round bottles and jars. Square or flat bottles, and see-through glass, can't be copied exactly.</p>
+        </div>
       </div></div><//>`;
 }
 
@@ -359,7 +406,7 @@ function SiteEditor({ user }) {
     const a = [...secs, { id: type + '-' + Math.random().toString(36).slice(2, 6), type, enabled: true, ...base }]; setSecs(a); setSel(a.length - 1); };
   const delSec = async (i) => { if (!(await confirmBox(`Remove the "${SEC_NAMES[secs[i].type]}" section? You can turn sections off instead to hide them.`, 'Remove section'))) return; setSecs(secs.filter((_, j) => j !== i)); setSel(0); };
   const T = c.theme, O = c.ordering, CO = c.contact, A = c.animations, S = c.seo, FT = c.footer;
-  const tabs = [['sections', 'Sections & layout'], ['theme', 'Theme'], ['contact', 'Contact & ordering'], ['animations', 'Animations'], ['footer', 'Footer'], ['seo', 'Google & sharing'], ...(user.role === 'owner' ? [['history', 'History']] : [])];
+  const tabs = [['sections', 'Sections & layout'], ['theme', 'Theme'], ['contact', 'Contact & ordering'], ['animations', 'Animations'], ['texts', 'Site texts'], ['footer', 'Footer'], ['seo', 'Google & sharing'], ...(user.role === 'owner' ? [['history', 'History']] : [])];
   const cur = secs[sel];
   return html`<div class="top"><div><h1>Site editor</h1><div class="small muted">${saving || (meta.unpublished ? 'Draft has unpublished changes' : 'Draft matches the live site')}</div></div>
     <div class="acts"><button class="btn" onClick=${preview}>Preview draft ↗</button>${meta.unpublished ? html`<button class="btn d" onClick=${discard}>Discard</button>` : null}<button class="btn g" onClick=${publish}>Publish to website</button></div></div>
@@ -397,6 +444,8 @@ function SiteEditor({ user }) {
         <${Tog} label="Smooth scrolling" value=${A.smoothScroll !== false} onChange=${(v) => up('animations.smoothScroll', v)} />
         <${Tog} label="Gold & pink sparkles in the hero" value=${A.sparkles !== false} onChange=${(v) => up('animations.sparkles', v)} />
         <${F} label=${'Scroll smoothness: ' + (A.smoothness ?? 0.14)} hint="lower = softer and slower, higher = snappier"><input type="range" min="0.05" max="0.4" step="0.01" value=${A.smoothness ?? 0.14} onInput=${(e) => up('animations.smoothness', Number(e.target.value))} /><//></div></div>` : null}
+    ${tab === 'texts' ? html`<div class="banner pink" style="margin-bottom:14px">Change any word shown on the website. Leave a box empty to use the English default (shown in grey). Sinhala works too. In WhatsApp messages keep {product}, {price} and {order} — they are filled in automatically.</div>
+      <div class="grid g2">${TEXT_GROUPS.map(([g, list]) => html`<div class="card"><h2 style="margin-bottom:12px">${g}</h2>${list.map(([k, d]) => html`<${Text} label=${d.length > 34 ? d.slice(0, 34) + '…' : d} multi=${k.startsWith('wa')} value=${(c.texts || {})[k] || ''} ph=${d} onChange=${(v) => up('texts.' + k, v)} />`)}</div>`)}</div>` : null}
     ${tab === 'footer' ? html`<div class="card" style="max-width:760px"><${Text} label="Big outline word" value=${FT.giantText} onChange=${(v) => up('footer.giantText', v)} />
         <${Text} label="Disclaimer" multi value=${FT.disclaimer} onChange=${(v) => up('footer.disclaimer', v)} /><${Text} label="Copyright" value=${FT.copyright} onChange=${(v) => up('footer.copyright', v)} /></div>` : null}
     ${tab === 'seo' ? html`<div class="card" style="max-width:760px"><${Text} label="Page title" hint="shown in Google and the browser tab" value=${S.title} onChange=${(v) => up('seo.title', v)} />

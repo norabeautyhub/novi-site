@@ -14,9 +14,20 @@ const mode = ORD.mode || 'both';
 const useCart = mode !== 'whatsapp';
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const animOn = AN.enabled !== false && !reduce && !!window.gsap;
-const href = (h) => (h === 'whatsapp' ? wa('Hi NOVI! I would like to know more about your products.') : /^(#|https?:|\/)/.test(h || '') ? h : '#');
+const href = (h) => (h === 'whatsapp' ? wa(t('waGeneral')) : /^(#|https?:|\/)/.test(h || '') ? h : '#');
 const ext = (h) => (/^https?:/.test(h) ? ' target="_blank" rel="noopener"' : '');
 const byId = new Map(PR.map((p) => [p.id, p]));
+/* ---------- site texts (editable in Admin → Site editor → Site texts) ---------- */
+const TX = { addToCart: 'Add to cart', orderWhatsApp: 'Order on WhatsApp', orderShort: 'Order', whatsappBtn: 'WhatsApp', viewCart: 'View cart', orderNow: 'Order now',
+  added: 'added to your cart', cartTitle: 'Your cart', cartEmpty: 'Your cart is empty.', browse: 'Browse products', checkout: 'Checkout', detailsTitle: 'Delivery details',
+  fName: 'Full name', fPhone: 'Phone', fPhonePh: '07X XXX XXXX', fWhatsapp: 'WhatsApp (if different)', fWhatsappPh: 'Optional', fAddress: 'Delivery address', fCity: 'City', fDistrict: 'District', fChoose: 'Choose…',
+  fNote: 'Note (optional)', fNotePh: 'Landmark, best time to call…', subtotal: 'Subtotal', delivery: 'Delivery', free: 'Free', total: 'Total', payment: 'Payment',
+  placeOrder: 'Place order', placing: 'Placing order…', backToCart: 'Back to cart', remove: 'Remove', orderPlaced: 'Order placed', thanks: 'Thank you!',
+  confirmWhatsApp: 'Confirm on WhatsApp', continueShopping: 'Continue shopping', callLine: 'Prefer to call?', dragTurn: 'Drag to turn', scrollHint: 'SCROLL', scrollGo: 'Scroll',
+  visit: 'Visit', contact: 'Contact', whatsappUs: 'WhatsApp us', orderError: 'Could not place the order. Please try again.', offline: 'No connection. Please check your internet and try again.',
+  waGeneral: 'Hi NOVI! I would like to know more about your products.', waProduct: 'Hi NOVI! I would like to order {product} ({price}).', waPlaced: 'Hi NOVI! I placed order {order}.', ...Object.fromEntries(Object.entries(C.texts || {}).filter(([, v]) => v)) };
+const t = (k) => TX[k] ?? k;
+const waProd = (p) => wa(t('waProduct').replaceAll('{product}', p.name).replaceAll('{price}', rs(p.price)));
 
 /* ---------- theme ---------- */
 const root = document.documentElement.style;
@@ -42,8 +53,8 @@ const line = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" 
 /* ---------- buy buttons ---------- */
 const buyBtns = (p, small) => {
   const s = small ? ' btn-sm' : '';
-  const w = `<a class="btn ${useCart ? 'btn-wa' : 'btn-rose'}${s}" href="${wa(`Hi NOVI! I would like to order ${p.name} (${rs(p.price)}).`)}" target="_blank" rel="noopener" aria-label="Order ${esc(p.name)} on WhatsApp">${I.wa}${useCart ? '' : 'Order on WhatsApp'}</a>`;
-  const c = `<button class="btn btn-rose${s}" data-add="${p.id}">${I.bag}Add to cart</button>`;
+  const w = `<a class="btn ${useCart ? 'btn-wa' : 'btn-rose'}${s}" href="${waProd(p)}" target="_blank" rel="noopener" aria-label="${esc(t('orderWhatsApp'))}: ${esc(p.name)}">${I.wa}${useCart ? '' : esc(t('orderWhatsApp'))}</a>`;
+  const c = `<button class="btn btn-rose${s}" data-add="${p.id}">${I.bag}${esc(t('addToCart'))}</button>`;
   return `<div class="buy">${mode === 'cart' ? c : mode === 'whatsapp' ? w : c + w}</div>`;
 };
 
@@ -64,7 +75,7 @@ const R = {
       ${items.length ? `<div class="hcar-wrap rv h-rv"><div class="hcar" id="hcar">${items.map((p, i) => `<div class="hitem" data-i="${i}" role="button" tabindex="0" aria-label="Show ${esc(p.name)}"><div class="fl"><img src="${esc(p.image)}" alt="${esc(p.name)}"></div></div>`).join('')}</div>
         <div class="hcap" aria-live="polite"><span class="nm" id="hNm"></span><span class="pr" id="hPr"></span><span id="hBuy"></span></div>
         <div class="hdots" id="hdots">${items.map((p, i) => `<button aria-label="${esc(p.name)}" data-i="${i}"></button>`).join('')}</div></div>` : ''}
-      <div class="scroll-hint">SCROLL<i></i></div></header>`;
+      <div class="scroll-hint">${esc(t('scrollHint'))}<i></i></div></header>`;
   },
   marquee(s) {
     const it = (s.items || []).map((t) => `<span>${esc(t)}</span>`).join('');
@@ -90,14 +101,14 @@ const R = {
     return `<section class="prod" id="${esc(s.id)}" aria-label="Products"><div class="prod-pin">
       <div class="counter" aria-hidden="true"><b class="cnt">01</b> / ${String(PR.length).padStart(2, '0')}</div>
       <div class="track">
-        <div class="panel pintro"><div>${head}<p>${esc(s.text)}</p><span class="go">Scroll <i></i></span></div>
+        <div class="panel pintro"><div>${head}<p>${esc(s.text)}</p><span class="go">${esc(t('scrollGo'))} <i></i></span></div>
           <div class="fan">${PR.slice(0, 4).map((p, i, a) => `<img src="${esc(p.image)}" alt="" style="left:${2 + i * (66 / Math.max(1, a.length - 1))}%;transform:rotate(${(i - (a.length - 1) / 2) * 8}deg);bottom:${i === 0 || i === a.length - 1 ? 4 : 12}%">`).join('')}</div></div>
         ${PR.map((p, i) => `<article class="panel pcard" style="--c1:${esc(p.colors?.c1)};--c2:${esc(p.colors?.c2)};--pbg:${esc(p.colors?.bg)}" data-i="${i}">
           <div class="wm">${esc((p.name || '').split(' ')[0].toUpperCase())}</div>
           <div class="txt"><div class="kicker">${esc(p.kicker)}</div><h3>${esc(p.name)}</h3><p class="lead">${esc(p.lead)}</p>
             <div class="chips">${(p.chips || []).map((c) => `<span>${esc(c)}</span>`).join('')}</div>
             <div class="price"><b>${rs(p.price)}</b>${p.old_price ? `<s>${rs(p.old_price)}</s>` : ''}</div>${buyBtns(p)}</div>
-          <div class="stage" data-hover><div class="arch"></div><div class="pedestal"></div><img class="fallback" src="${esc(p.image)}" alt="${esc(p.name)}">${s.use3d !== false && p.label ? '<div class="drag">Drag to turn</div>' : ''}</div>
+          <div class="stage" data-hover><div class="arch"></div><div class="pedestal"></div><img class="fallback" src="${esc(p.image)}" alt="${esc(p.name)}">${s.use3d !== false && p.label ? `<div class="drag">${esc(t('dragTurn'))}</div>` : ''}</div>
           <div class="side">${(p.features || []).map((f, k) => `<div class="feat">${line(icons[k % icons.length])}<span>${esc(f)}</span></div>`).join('')}</div></article>`).join('')}
       </div>
       <div class="thumbs">${PR.map((p, i) => `<button aria-label="${esc(p.name)}" data-i="${i}"><img src="${esc(p.image)}" alt=""></button>`).join('')}</div>
@@ -116,7 +127,7 @@ const R = {
   order(s) {
     return `<section class="order" id="${esc(s.id)}"><h2 class="rv">${md(s.title)}</h2>${s.subtitle ? `<p class="si rv">${esc(s.subtitle)}</p>` : ''}
       ${s.showProducts !== false ? `<div class="ogrid">${PR.map((p) => `<div class="ocard rv"><img src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy"><h3>${esc(p.name)}</h3><div class="p">${rs(p.price)}</div>${buyBtns(p, true)}</div>`).join('')}</div>` : ''}
-      <p class="call">Prefer to call? <a href="tel:${esc(CON.phone)}">${esc(CON.phone)}</a>${ORD.codNote ? ' · ' + esc(ORD.codNote) : ''}</p></section>`;
+      <p class="call">${esc(t('callLine'))} <a href="tel:${esc(CON.phone)}">${esc(CON.phone)}</a>${ORD.codNote ? ' · ' + esc(ORD.codNote) : ''}</p></section>`;
   },
 };
 $('#top').innerHTML = enabled.map((s) => (R[s.type] ? R[s.type](s) : '')).join('');
@@ -124,15 +135,15 @@ $('#top').innerHTML = enabled.map((s) => (R[s.type] ? R[s.type](s) : '')).join('
 /* nav */
 const links = enabled.filter((s) => s.navLabel && document.getElementById(s.id)).map((s) => `<li><a href="#${esc(s.id)}">${esc(s.navLabel)}</a></li>`).join('');
 $('#nav').innerHTML = `<a class="logo" href="#top" aria-label="Home">${TH.logo ? `<img src="${esc(TH.logo)}" alt="NOVI">` : '<b>NOVI</b>'}</a><ul id="menu">${links}</ul>
-  <div class="acts">${CON.whatsapp ? `<a class="btn btn-rose btn-sm" href="${wa('Hi NOVI! I would like to know more about your products.')}" target="_blank" rel="noopener">${I.wa}<span class="btn-txt">WhatsApp</span></a>` : ''}
+  <div class="acts">${CON.whatsapp ? `<a class="btn btn-rose btn-sm" href="${wa(t('waGeneral'))}" target="_blank" rel="noopener">${I.wa}<span class="btn-txt">${esc(t('whatsappBtn'))}</span></a>` : ''}
   ${useCart ? `<button class="cartbtn" id="cartBtn" aria-label="Open cart">${I.bag}<b id="cartCount">0</b></button>` : ''}
   <button class="burger" id="burger" aria-label="Open menu" aria-expanded="false"><span></span></button></div>`;
 const F2 = C.footer || {};
 $('#footer').innerHTML = `<div class="fgrid"><div>${TH.logo ? `<img class="flogo" src="${esc(TH.logo)}" alt="NOVI">` : ''}<p style="margin-top:14px;max-width:34ch">${esc(CON.brandLine)}</p></div>
-  <div><h4>Visit</h4><p>${esc(CON.address)}</p></div>
-  <div><h4>Contact</h4>${CON.phone ? `<a href="tel:${esc(CON.phone)}">${esc(CON.phone)}</a>` : ''}${CON.email ? `<a href="mailto:${esc(CON.email)}">${esc(CON.email)}</a>` : ''}${CON.whatsapp ? `<a href="${wa('Hi NOVI!')}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}</div></div>
+  <div><h4>${esc(t('visit'))}</h4><p>${esc(CON.address)}</p></div>
+  <div><h4>${esc(t('contact'))}</h4>${CON.phone ? `<a href="tel:${esc(CON.phone)}">${esc(CON.phone)}</a>` : ''}${CON.email ? `<a href="mailto:${esc(CON.email)}">${esc(CON.email)}</a>` : ''}${CON.whatsapp ? `<a href="${wa(t('waGeneral'))}" target="_blank" rel="noopener">${esc(t('whatsappUs'))}</a>` : ''}</div></div>
   ${F2.giantText ? `<div class="giant" id="giant">${esc(F2.giantText)}</div>` : ''}<p class="disc">${esc(F2.disclaimer)} ${esc(F2.copyright)}</p>`;
-$('#obar').innerHTML = `<span>${esc(ORD.codNote || '')}</span>${useCart ? `<button class="btn btn-rose btn-sm" data-open-cart>${I.bag}View cart</button>` : `<a class="btn btn-rose btn-sm" href="${wa('Hi NOVI! I would like to order.')}" target="_blank" rel="noopener">${I.wa}Order now</a>`}`;
+$('#obar').innerHTML = `<span>${esc(ORD.codNote || '')}</span>${useCart ? `<button class="btn btn-rose btn-sm" data-open-cart>${I.bag}${esc(t('viewCart'))}</button>` : `<a class="btn btn-rose btn-sm" href="${wa(t('waGeneral'))}" target="_blank" rel="noopener">${I.wa}${esc(t('orderNow'))}</a>`}`;
 if (TH.logo) $('#loaderLogo').src = TH.logo;
 
 const nav = $('#nav'), burger = $('#burger');
@@ -151,39 +162,39 @@ const drawer = $('#drawer'), scrim = $('#scrim');
 const subtotal = () => cart.reduce((s, l) => s + byId.get(l.id).price * l.qty, 0);
 const fee = (sub) => (Number(ORD.freeOver) > 0 && sub >= Number(ORD.freeOver) ? 0 : Number(ORD.deliveryFee || 0));
 function saveCart() { store.set(cart); const n = cart.reduce((s, l) => s + l.qty, 0); const c = $('#cartCount'); if (c) { c.textContent = n; c.classList.toggle('on', n > 0); } }
-function add(id) { const l = cart.find((x) => x.id === id); if (l) l.qty = Math.min(20, l.qty + 1); else cart.push({ id, qty: 1 }); saveCart(); toast(byId.get(id).name + ' added to your cart'); const b = $('#cartBtn'); if (b && window.gsap) gsap.fromTo(b, { scale: 1.25 }, { scale: 1, duration: .5, ease: 'back.out(3)' }); }
+function add(id) { const l = cart.find((x) => x.id === id); if (l) l.qty = Math.min(20, l.qty + 1); else cart.push({ id, qty: 1 }); saveCart(); toast(byId.get(id).name + ' ' + t('added')); const b = $('#cartBtn'); if (b && window.gsap) gsap.fromTo(b, { scale: 1.25 }, { scale: 1, duration: .5, ease: 'back.out(3)' }); }
 function openCart(s = 'cart') { step = cart.length ? s : 'cart'; if (s === 'done') step = 'done'; drawCart(); drawer.classList.add('on'); scrim.classList.add('on'); drawer.setAttribute('aria-hidden', 'false'); window.__lenis?.stop(); setTimeout(() => drawer.querySelector('button,input')?.focus(), 350); }
 function closeCart() { drawer.classList.remove('on'); scrim.classList.remove('on'); drawer.setAttribute('aria-hidden', 'true'); window.__lenis?.start(); if (step === 'done') step = 'cart'; }
 const field = (k, label, html) => `<label class="${form.errs?.[k] ? 'bad' : ''}">${label}${html}<span class="err">${esc(form.errs?.[k] || '')}</span></label>`;
 const inp = (k, type = 'text', extra = '') => `<input name="${k}" type="${type}" value="${esc(form[k] || '')}" ${extra}>`;
 function drawCart() {
   const sub = subtotal(), f = fee(sub);
-  const sums = `<div class="sum"><span>Subtotal</span><span>${rs(sub)}</span></div><div class="sum"><span>Delivery</span><span>${f ? rs(f) : 'Free'}</span></div><div class="sum t"><span>Total</span><span>${rs(sub + f)}</span></div>`;
-  let body = '', foot = '', title = 'Your cart';
+  const sums = `<div class="sum"><span>${esc(t('subtotal'))}</span><span>${rs(sub)}</span></div><div class="sum"><span>${esc(t('delivery'))}</span><span>${f ? rs(f) : esc(t('free'))}</span></div><div class="sum t"><span>${esc(t('total'))}</span><span>${rs(sub + f)}</span></div>`;
+  let body = '', foot = '', title = t('cartTitle');
   if (step === 'done' && lastOrder) {
-    title = 'Order placed';
-    const summary = `Hi NOVI! I placed order ${lastOrder.order_no}.\n` + lastOrder.items.map((i) => `${i.name} x${i.qty}`).join('\n') + `\nTotal: ${rs(lastOrder.total)}`;
-    body = `<div class="done"><div class="ok">${I.ok}</div><h3>Thank you!</h3><div class="no">${esc(lastOrder.order_no)}</div><p>${esc(ORD.thankYou || '')}</p><p><b>Total: ${rs(lastOrder.total)}</b> · ${esc(ORD.codNote || 'Cash on delivery')}</p></div>`;
-    foot = `${CON.whatsapp ? `<a class="btn btn-rose" href="${wa(summary)}" target="_blank" rel="noopener">${I.wa}Confirm on WhatsApp</a>` : ''}<button class="btn btn-ghost" data-close>Continue shopping</button>`;
+    title = t('orderPlaced');
+    const summary = t('waPlaced').replaceAll('{order}', lastOrder.order_no) + '\n' + lastOrder.items.map((i) => `${i.name} x${i.qty}`).join('\n') + `\nTotal: ${rs(lastOrder.total)}`;
+    body = `<div class="done"><div class="ok">${I.ok}</div><h3>${esc(t('thanks'))}</h3><div class="no">${esc(lastOrder.order_no)}</div><p>${esc(ORD.thankYou || '')}</p><p><b>Total: ${rs(lastOrder.total)}</b> · ${esc(ORD.codNote || 'Cash on delivery')}</p></div>`;
+    foot = `${CON.whatsapp ? `<a class="btn btn-rose" href="${wa(summary)}" target="_blank" rel="noopener">${I.wa}${esc(t('confirmWhatsApp'))}</a>` : ''}<button class="btn btn-ghost" data-close>${esc(t('continueShopping'))}</button>`;
   } else if (!cart.length) {
-    body = `<div class="empty"><p>Your cart is empty.</p></div>`; foot = `<button class="btn btn-rose" data-close>Browse products</button>`;
+    body = `<div class="empty"><p>${esc(t('cartEmpty'))}</p></div>`; foot = `<button class="btn btn-rose" data-close>${esc(t('browse'))}</button>`;
   } else if (step === 'checkout') {
-    title = 'Delivery details';
+    title = t('detailsTitle');
     body = `<form class="form" id="coForm" novalidate>
-      ${field('name', 'Full name', inp('name', 'text', 'autocomplete="name" required'))}
-      <div class="row2">${field('phone', 'Phone', inp('phone', 'tel', 'autocomplete="tel" inputmode="tel" placeholder="07X XXX XXXX" required'))}${field('whatsapp', 'WhatsApp (if different)', inp('whatsapp', 'tel', 'inputmode="tel" placeholder="Optional"'))}</div>
-      ${field('address', 'Delivery address', `<textarea name="address" autocomplete="street-address" required>${esc(form.address || '')}</textarea>`)}
-      <div class="row2">${field('city', 'City', inp('city', 'text', 'autocomplete="address-level2" required'))}${field('district', 'District', `<select name="district" required><option value="">Choose…</option>${S.districts.map((d) => `<option ${form.district === d ? 'selected' : ''}>${d}</option>`).join('')}</select>`)}</div>
-      ${field('note', 'Note (optional)', `<textarea name="note" placeholder="Landmark, best time to call…">${esc(form.note || '')}</textarea>`)}
+      ${field('name', t('fName'), inp('name', 'text', 'autocomplete="name" required'))}
+      <div class="row2">${field('phone', t('fPhone'), inp('phone', 'tel', `autocomplete="tel" inputmode="tel" placeholder="${esc(t('fPhonePh'))}" required`))}${field('whatsapp', t('fWhatsapp'), inp('whatsapp', 'tel', `inputmode="tel" placeholder="${esc(t('fWhatsappPh'))}"`))}</div>
+      ${field('address', t('fAddress'), `<textarea name="address" autocomplete="street-address" required>${esc(form.address || '')}</textarea>`)}
+      <div class="row2">${field('city', t('fCity'), inp('city', 'text', 'autocomplete="address-level2" required'))}${field('district', t('fDistrict'), `<select name="district" required><option value="">${esc(t('fChoose'))}</option>${S.districts.map((d) => `<option ${form.district === d ? 'selected' : ''}>${d}</option>`).join('')}</select>`)}</div>
+      ${field('note', t('fNote'), `<textarea name="note" placeholder="${esc(t('fNotePh'))}">${esc(form.note || '')}</textarea>`)}
       <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
       ${form.errs?.items ? `<p class="err">${esc(form.errs.items)}</p>` : ''}${form.error ? `<p class="err" style="font-size:14px">${esc(form.error)}</p>` : ''}
-      ${sums}<p style="margin:0;font-size:13px;color:var(--ink2)">Payment: ${esc(ORD.codNote || 'Cash on delivery')}</p></form>`;
-    foot = `<button class="btn btn-rose" id="placeBtn" form="coForm" type="submit">Place order · ${rs(sub + f)}</button><button class="btn btn-ghost" data-step="cart">Back to cart</button>`;
+      ${sums}<p style="margin:0;font-size:13px;color:var(--ink2)">${esc(t('payment'))}: ${esc(ORD.codNote || 'Cash on delivery')}</p></form>`;
+    foot = `<button class="btn btn-rose" id="placeBtn" form="coForm" type="submit">${esc(t('placeOrder'))} · ${rs(sub + f)}</button><button class="btn btn-ghost" data-step="cart">${esc(t('backToCart'))}</button>`;
   } else {
     body = cart.map((l) => { const p = byId.get(l.id); return `<div class="line" style="--pbg:${esc(p.colors?.bg)}"><img src="${esc(p.image)}" alt=""><div><div class="n">${esc(p.name)}</div><div class="u">${rs(p.price)}</div>
       <div class="qty"><button data-q="-1" data-id="${p.id}" aria-label="Less">−</button><span>${l.qty}</span><button data-q="1" data-id="${p.id}" aria-label="More">+</button></div></div>
-      <div style="text-align:right"><b>${rs(p.price * l.qty)}</b><br><button class="rm" data-rm="${p.id}">Remove</button></div></div>`; }).join('') + `<div style="margin-top:14px;display:grid;gap:6px">${sums}</div>`;
-    foot = `<button class="btn btn-rose" data-step="checkout">Checkout</button>`;
+      <div style="text-align:right"><b>${rs(p.price * l.qty)}</b><br><button class="rm" data-rm="${p.id}">${esc(t('remove'))}</button></div></div>`; }).join('') + `<div style="margin-top:14px;display:grid;gap:6px">${sums}</div>`;
+    foot = `<button class="btn btn-rose" data-step="checkout">${esc(t('checkout'))}</button>`;
   }
   drawer.innerHTML = `<div class="dh"><h3>${title}</h3><button class="x" data-close aria-label="Close">×</button></div><div class="db">${body}</div><div class="df">${foot}</div>`;
   const f2 = $('#coForm');
@@ -196,13 +207,13 @@ async function placeOrder(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
   for (const [k, v] of fd) form[k] = v;
-  const btn = $('#placeBtn'); btn.disabled = true; btn.textContent = 'Placing order…';
+  const btn = $('#placeBtn'); btn.disabled = true; btn.textContent = t('placing');
   try {
     const r = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...form, items: cart.map((l) => ({ product_id: l.id, qty: l.qty })) }) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) { form.errs = j.fields || {}; form.error = j.fields ? '' : (j.error || 'Could not place the order. Please try again.'); drawCart(); return; }
+    if (!r.ok) { form.errs = j.fields || {}; form.error = j.fields ? '' : (j.error || t('orderError')); drawCart(); return; }
     lastOrder = j; cart = []; saveCart(); form = { name: form.name, phone: form.phone, whatsapp: form.whatsapp, address: form.address, city: form.city, district: form.district }; step = 'done'; drawCart();
-  } catch (err) { form.error = 'No connection. Please check your internet and try again.'; drawCart(); }
+  } catch (err) { form.error = t('offline'); drawCart(); }
 }
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-add],[data-open-cart],[data-close],[data-step],[data-q],[data-rm],#cartBtn');
@@ -226,7 +237,8 @@ if (prodSec && prodCfg.use3d !== false && window.NoviBottle3D && NoviBottle3D.su
     const p = PR[i];
     if (!p.label) return;
     const stage = $('.stage', c);
-    const b = NoviBottle3D.create(stage, { label: p.label, body: p.bottle?.body, cap: p.bottle?.cap, capMetal: p.bottle?.capMetal, front: p.bottle?.front, onReady: () => stage.classList.add('gl') });
+    const bo = p.bottle || {};
+    const b = NoviBottle3D.create(stage, { label: p.label, body: bo.body, cap: bo.cap, capMetal: bo.capMetal, front: bo.front, labelScale: bo.labelScale, labelOffset: bo.labelOffset, shape: bo.shape, useShape: bo.useShape, onReady: () => stage.classList.add('gl') });
     if (b) { b.i = i; bottles[i] = b; }
   });
 }
@@ -267,7 +279,7 @@ function setActive(k, instant) {
   hero.style.setProperty('--tint', p.colors?.tint || '#ffb3cf');
   const nm = $('#hNm'), pr = $('#hPr'), hb = $('#hBuy');
   nm.textContent = p.name; pr.textContent = rs(p.price);
-  hb.innerHTML = useCart ? `<button class="btn btn-rose btn-sm" data-add="${p.id}">${I.bag}Add to cart</button>` : `<a class="btn btn-rose btn-sm" href="${wa(`Hi NOVI! I would like to order ${p.name} (${rs(p.price)}).`)}" target="_blank" rel="noopener">${I.wa}Order</a>`;
+  hb.innerHTML = useCart ? `<button class="btn btn-rose btn-sm" data-add="${p.id}">${I.bag}${esc(t('addToCart'))}</button>` : `<a class="btn btn-rose btn-sm" href="${waProd(p)}" target="_blank" rel="noopener">${I.wa}${esc(t('orderShort'))}</a>`;
   if (window.gsap && !instant) gsap.fromTo([nm, pr, hb], { autoAlpha: 0, y: 10 }, { autoAlpha: 1, y: 0, duration: 0.45, stagger: 0.05 });
   if (slides.length === n) showMedia(active);
 }
