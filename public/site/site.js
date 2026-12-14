@@ -298,6 +298,7 @@ if (items.length) setActive(0, true);
 if (slides.length && slides.length !== items.length) showMedia(0); else if (!items.length && slides.length) showMedia(0);
 
 /* ---------- animations ---------- */
+let heroScroll = () => {};
 const L = $('#loader');
 if (!animOn) {
   L.remove(); restart();
@@ -348,7 +349,7 @@ if (!animOn) {
   intro.add(showRv, '-=.6');
   if ($$('.hitem .fl').length) intro.from('.hitem .fl', { y: 160, autoAlpha: 0, duration: 1.1, ease: 'back.out(1.5)', stagger: 0.08 }, '-=.6');
   intro.from('.nav', { y: -80, autoAlpha: 0, duration: 0.8, ease: 'power3.out' }, '<');
-  intro.add(() => { L?.remove(); document.body.style.overflow = ''; lenis?.start(); ScrollTrigger.refresh(); restart(); });
+  intro.add(() => { L?.remove(); document.body.style.overflow = ''; lenis?.start(); gsap.delayedCall(1.1, () => { heroScroll(); ScrollTrigger.refresh(); }); ScrollTrigger.refresh(); restart(); });
   if (L && document.body.contains(L) && AN.loader !== false) {
     document.body.style.overflow = 'hidden'; lenis?.stop();
     const pct = $('#pct'), ld = { v: 0 };
@@ -356,8 +357,18 @@ if (!animOn) {
     gsap.to(ld, { v: 100, duration: 1.7, ease: 'power1.inOut', onUpdate: () => { pct.textContent = Math.round(ld.v) + '%'; }, onComplete: () => { const go = () => intro.play(); document.readyState === 'complete' ? go() : addEventListener('load', go, { once: true }); } });
   } else intro.play();
 
-  if (hero) gsap.timeline({ scrollTrigger: { trigger: hero, start: 'top top', end: 'bottom top', scrub: true } })
-    .to('.hero-copy', { y: -120, autoAlpha: 0 }, 0).to('.hcar-wrap', { y: -60, scale: 0.92, autoAlpha: 0.2 }, 0).to('.hmedia', { yPercent: 18 }, 0);
+  /* hero fades out while scrolling down. Made only after the intro has shown the hero products:
+     made earlier, it took "hidden" as its starting point, so the products stayed invisible at the top
+     and only showed faintly while scrolling. */
+  let heroScrollMade = false;
+  heroScroll = () => {
+    if (!hero || heroScrollMade) return; heroScrollMade = true;
+    gsap.set('.h-rv', { autoAlpha: 1, y: 0 });
+    gsap.timeline({ scrollTrigger: { trigger: hero, start: 'top top', end: 'bottom top', scrub: true } })
+      .fromTo('.hero-copy', { y: 0, autoAlpha: 1 }, { y: -120, autoAlpha: 0, ease: 'none' }, 0)
+      .fromTo('.hcar-wrap', { y: 0, scale: 1, autoAlpha: 1 }, { y: -60, scale: 0.92, autoAlpha: 0.2, ease: 'none' }, 0)
+      .fromTo('.hmedia', { yPercent: 0 }, { yPercent: 18, ease: 'none' }, 0);
+  };
 
   /* sparkles */
   const cv = $('#spark');
