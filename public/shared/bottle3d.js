@@ -89,7 +89,9 @@
           const y0 = num(s.labelY0, 0.15), y1 = num(s.labelY1, capY * 0.85);
           const mid = (y0 + y1) / 2 + shift * H;
           const rL = rAt(pts, mid) * 1.008;
-          const h = Math.min(H, ((2 * Math.PI * rL) / asp) * scale);
+          // the label covers the same height as on the photo (Label height slider still makes it bigger/smaller)
+          const zone = y1 - y0 > 0.2 ? y1 - y0 : (2 * Math.PI * rL) / asp;
+          const h = Math.min(H, zone * scale);
           grp.add(labelMesh(tex, rL, h, mid));
         }
         b.H = H; b.W = Math.max(...pts.map((p) => p[0]));

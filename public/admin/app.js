@@ -282,7 +282,7 @@ function ProductEditor({ p: init, onClose, onSaved }) {
     setReading('Reading the bottle shape…');
     try {
       const r = await NoviBottle3D.analyzePhoto(url);
-      setP((x) => ({ ...x, bottle: { ...x.bottle, shape: r.shape, body: r.body, cap: r.cap, useShape: true, labelOffset: 0 } }));
+      setP((x) => ({ ...x, bottle: { ...x.bottle, shape: r.shape, body: r.body, cap: r.cap, capMetal: 0, useShape: true, labelOffset: 0, labelScale: 1 } }));
       setReading((from ? 'Shape, cap and colours copied from the ' + from : 'Shape, cap and colours read from the photo') + (r.confident ? ' ✓' : ' ✓ — the cap edge was not clear, check "Where the cap starts" below'));
     } catch (e) { setReading(''); toast(e.message, true); }
   };
