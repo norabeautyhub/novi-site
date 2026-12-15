@@ -253,12 +253,22 @@ function Products({ user }) {
     ${edit ? html`<${ProductEditor} p=${edit} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); load(); }} />` : null}`;
 }
 /* ---------- AI background remover (runs in this browser, free; model: U²-Net small, Apache-2.0) ---------- */
-let ortSession = null;
+let ortSession = null, ortLib = null;
+// Hostinger serves .mjs / .wasm / .onnx files as plain text, which browsers refuse to run as code.
+// So everything is downloaded as data and started from memory instead of by file address.
 async function aiSession() {
   if (ortSession) return ortSession;
-  if (!window.ort) await new Promise((ok, bad) => { const sc = document.createElement('script'); sc.src = '/admin/vendor/ort/ort.wasm.min.js'; sc.onload = ok; sc.onerror = () => bad(new Error('Could not load the background remover')); document.head.append(sc); });
-  ort.env.wasm.wasmPaths = '/admin/vendor/ort/'; ort.env.wasm.numThreads = 1;
-  ortSession = await ort.InferenceSession.create('/admin/vendor/u2netp.onnx', { executionProviders: ['wasm'] });
+  const base = location.origin + '/admin/vendor/ort/', get = async (u) => { const r = await fetch(u); if (!r.ok) throw new Error('Could not load the background remover (' + r.status + ')'); return r; };
+  if (!ortLib) {
+    const code = (await (await get(base + 'ort.bundle.min.mjs')).text()).split('import.meta.url').join(JSON.stringify(base + 'ort.bundle.min.mjs'));
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    const mod = await import(url); URL.revokeObjectURL(url);
+    ortLib = mod.default && mod.default.InferenceSession ? mod.default : mod;
+    ortLib.env.wasm.numThreads = 1; ortLib.env.wasm.wasmPaths = base;
+    ortLib.env.wasm.wasmBinary = await (await get(base + 'ort-wasm-simd-threaded.wasm')).arrayBuffer();
+  }
+  const model = new Uint8Array(await (await get(location.origin + '/admin/vendor/u2netp.onnx')).arrayBuffer());
+  ortSession = await ortLib.InferenceSession.create(model, { executionProviders: ['wasm'] });
   return ortSession;
 }
 const loadImg = (src) => new Promise((ok, bad) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = () => bad(new Error('Could not open the photo')); i.src = src; });
@@ -273,7 +283,7 @@ async function removeBackground(img, box) {
   let mx = 1; for (let i = 0; i < px.length; i += 4) mx = Math.max(mx, px[i], px[i + 1], px[i + 2]);
   const mean = [0.485, 0.456, 0.406], sd = [0.229, 0.224, 0.225], f = new Float32Array(3 * S * S);
   for (let i = 0; i < S * S; i++) for (let k = 0; k < 3; k++) f[k * S * S + i] = (px[i * 4 + k] / mx - mean[k]) / sd[k];
-  const out = await ses.run({ [ses.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, S, S]) });
+  const out = await ses.run({ [ses.inputNames[0]]: new ortLib.Tensor('float32', f, [1, 3, S, S]) });
   const m = out[ses.outputNames[0]].data;
   let lo = Infinity, hi = -Infinity; for (let i = 0; i < S * S; i++) { lo = Math.min(lo, m[i]); hi = Math.max(hi, m[i]); }
   const mc = document.createElement('canvas'); mc.width = S; mc.height = S; const mx2 = mc.getContext('2d'); const md = mx2.createImageData(S, S);
