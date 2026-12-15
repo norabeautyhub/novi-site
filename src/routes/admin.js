@@ -98,6 +98,7 @@ router.post('/content/revisions/:id/restore', auth.requireAdmin('owner'), async 
 
 /* ---------- products ---------- */
 // Bottle outline read from a photo in the admin (numbers only, limited size)
+const rng = (v, a, z, d) => { const n = Number(v); return Number.isFinite(n) && v !== '' && v !== null ? Math.max(a, Math.min(z, n)) : d; };
 function cleanShape(s) {
   if (!s || !Array.isArray(s.pts) || s.pts.length < 6) return null;
   const n = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
@@ -122,6 +123,9 @@ function productInput(b) {
       front: Math.max(0, Math.min(1, Number(b.bottle?.front ?? 0.5))),
       labelScale: Math.max(0.3, Math.min(2.5, Number(b.bottle?.labelScale) || 1)),
       labelOffset: Math.max(-0.5, Math.min(0.5, Number(b.bottle?.labelOffset) || 0)),
+      // colour tools (1 / 0 / 0.5 = normal)
+      bright: rng(b.bottle?.bright, 0.4, 1.8, 1), light: rng(b.bottle?.light, 0.2, 2, 1), warm: rng(b.bottle?.warm, -1, 1, 0),
+      shine: rng(b.bottle?.shine, 0, 1, 0.5), labelBright: rng(b.bottle?.labelBright, 0.4, 1.8, 1),
       photo: str(b.bottle?.photo, 400),
       useShape: b.bottle?.useShape !== false,
       shape: cleanShape(b.bottle?.shape),

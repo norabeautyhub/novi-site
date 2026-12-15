@@ -238,7 +238,7 @@ if (prodSec && prodCfg.use3d !== false && window.NoviBottle3D && NoviBottle3D.su
     if (!p.label) return;
     const stage = $('.stage', c);
     const bo = p.bottle || {};
-    const b = NoviBottle3D.create(stage, { label: p.label, body: bo.body, cap: bo.cap, capMetal: bo.capMetal, front: bo.front, labelScale: bo.labelScale, labelOffset: bo.labelOffset, shape: bo.shape, useShape: bo.useShape, onReady: () => stage.classList.add('gl') });
+    const b = NoviBottle3D.create(stage, { label: p.label, body: bo.body, cap: bo.cap, capMetal: bo.capMetal, front: bo.front, labelScale: bo.labelScale, labelOffset: bo.labelOffset, bright: bo.bright, light: bo.light, warm: bo.warm, shine: bo.shine, labelBright: bo.labelBright, shape: bo.shape, useShape: bo.useShape, onReady: () => stage.classList.add('gl') });
     if (b) {
       b.i = i; bottles[i] = b;
       // no saved shape yet: copy the shape and cap from the product photo so the 3D bottle looks like it

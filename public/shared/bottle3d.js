@@ -13,7 +13,7 @@
   function envMap(renderer) {
     const T = window.THREE;
     const s = new T.Scene();
-    s.add(new T.Mesh(new T.BoxGeometry(20, 20, 20), new T.MeshBasicMaterial({ color: 0xf4e9ee, side: T.BackSide })));
+    s.add(new T.Mesh(new T.BoxGeometry(20, 20, 20), new T.MeshBasicMaterial({ color: 0xefefef, side: T.BackSide })));
     const panel = (w, h, x, y, z, ry, k) => { const m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ color: new T.Color(1, 1, 1).multiplyScalar(k), side: T.DoubleSide })); m.position.set(x, y, z); m.rotation.y = ry; s.add(m); };
     panel(6, 12, -7, 2, 3, Math.PI / 2.4, 3.2); panel(4, 12, 7, 1, 2, -Math.PI / 2.4, 2.2); panel(10, 3, 0, 9, 0, 0, 2);
     const pm = new T.PMREMGenerator(renderer);
@@ -26,6 +26,7 @@
     for (let i = 0; i < 256; i += 4) { x.fillStyle = i % 8 ? '#fff' : '#777'; x.fillRect(i, 0, 4, 8); }
     const t = new T.CanvasTexture(c); t.wrapS = T.RepeatWrapping; t.repeat.set(repeat || 10, 1); return t;
   }
+  const clamp = (v, a, z) => Math.max(a, Math.min(z, v));
   const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
   const validShape = (s) => s && Array.isArray(s.pts) && s.pts.length >= 6 && num(s.H, 0) > 0.5 && num(s.capY, 0) > 0;
   // radius of the shape at height y (linear between points)
@@ -46,9 +47,18 @@
     const scene = new T.Scene();
     scene.environment = envMap(renderer);
     const cam = new T.PerspectiveCamera(28, 1, 0.1, 100);
-    scene.add(new T.HemisphereLight(0xffffff, 0xf3c6d6, 0.55));
+    // neutral white studio light (no colour tint); the colour tools in the admin change it per product
+    const hemi = new T.HemisphereLight(0xffffff, 0xdcdcdc, 0.55); scene.add(hemi);
     const key = new T.DirectionalLight(0xffffff, 1.05); key.position.set(-4, 5, 6); scene.add(key);
-    const rim = new T.DirectionalLight(0xffe6b0, 0.6); rim.position.set(5, 2, -4); scene.add(rim);
+    const rim = new T.DirectionalLight(0xffffff, 0.6); rim.position.set(5, 2, -4); scene.add(rim);
+    const WARM = new T.Color('#ffcf94'), COOL = new T.Color('#bcd6ff'), WHITE = new T.Color('#ffffff');
+    function tone() {
+      const o = b.opts, br = clamp(num(o.bright, 1), 0.4, 1.8), li = clamp(num(o.light, 1), 0.2, 2), w = clamp(num(o.warm, 0), -1, 1);
+      const tint = WHITE.clone().lerp(w >= 0 ? WARM : COOL, Math.abs(w) * 0.75);
+      hemi.intensity = 0.7 * br * (1.35 - 0.35 * li); key.intensity = 1.05 * br * li; rim.intensity = 0.6 * br * li;
+      key.color.copy(tint); rim.color.copy(tint); hemi.color.copy(WHITE.clone().lerp(tint, 0.5));
+      grp.traverse((m) => { const mt = m.material; if (!mt) return; if (mt.userData.env === undefined) mt.userData.env = mt.envMapIntensity; mt.envMapIntensity = mt.userData.env * br; });
+    }
     const grp = new T.Group(); scene.add(grp);
     const b = { stage, renderer, scene, cam, grp, spin: 0, drag: 0, tilt: 0, tiltT: 0, H: 4, W: 1, ready: false, opts: { ...opts }, tex: null };
     let loadId = 0;
@@ -61,15 +71,17 @@
     // the studio lights make colours about twice as bright as on the photo; dark colours are pulled down
     // so a black bottle renders black (white bottles stay bright white)
     const darkFix = (c) => new T.Color(c || '#f4f4f4');
-    const bodyMat = (o) => { const d = lum(o.body) < 0.2; return new T.MeshPhysicalMaterial({ color: darkFix(o.body), roughness: d ? 0.34 : 0.28, metalness: 0, clearcoat: d ? 0.55 : 1, clearcoatRoughness: d ? 0.2 : 0.12, envMapIntensity: d ? 0.3 : 1, side: T.DoubleSide }); };
-    const capMat = (o, rep) => { const metal = num(o.capMetal, 0), d = !metal && lum(o.cap) < 0.2; return new T.MeshPhysicalMaterial({ color: metal ? o.cap || '#f4f4f4' : darkFix(o.cap), roughness: metal ? 0.25 : d ? 0.55 : 0.45, metalness: metal, bumpMap: capBump(rep), bumpScale: 0.6, clearcoat: d ? 0.15 : 0.3, envMapIntensity: metal ? 1 : d ? 0.35 : 0.45, side: T.DoubleSide }); };
+    const shine = (o) => clamp(num(o.shine, 0.5), 0, 1) * 2; // 1 = normal
+    const bodyMat = (o) => { const d = lum(o.body) < 0.2, k = shine(o); return new T.MeshPhysicalMaterial({ color: darkFix(o.body), roughness: clamp((d ? 0.34 : 0.28) + (1 - k) * 0.25, 0.05, 0.9), metalness: 0, clearcoat: clamp((d ? 0.55 : 1) * k, 0, 1), clearcoatRoughness: d ? 0.2 : 0.12, envMapIntensity: (d ? 0.3 : 0.6) * k, side: T.DoubleSide }); };
+    const capMat = (o, rep) => { const metal = num(o.capMetal, 0), d = !metal && lum(o.cap) < 0.2; return new T.MeshPhysicalMaterial({ color: metal ? o.cap || '#f4f4f4' : darkFix(o.cap), roughness: metal ? 0.25 : d ? 0.55 : 0.45, metalness: metal, bumpMap: capBump(rep), bumpScale: 0.6, clearcoat: d ? 0.15 : 0.3, envMapIntensity: (metal ? 1 : d ? 0.35 : lum(o.cap) > 0.45 ? 0.55 : 0.45) * shine(o), side: T.DoubleSide }); };
     function labelMesh(tex, radius, height, centerY) {
-      const m = new T.Mesh(new T.CylinderGeometry(radius, radius, height, 128, 1, true, -Math.PI, Math.PI * 2), new T.MeshPhysicalMaterial({ map: tex, color: 0xc8c8c8, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.35, roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.3, envMapIntensity: 0.22 }));
+      const lb = clamp(num(b.opts.labelBright, 1), 0.4, 1.8);
+      const m = new T.Mesh(new T.CylinderGeometry(radius, radius, height, 128, 1, true, -Math.PI, Math.PI * 2), new T.MeshPhysicalMaterial({ map: tex, color: new T.Color(0xc8c8c8).multiplyScalar(lb), emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.35 * lb, roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.3, envMapIntensity: 0.22 }));
       m.position.y = centerY; m.name = 'label'; return m;
     }
 
     function build() {
-      clear();
+      clear(); tone();
       const o = b.opts, tex = b.tex;
       let asp = 3.4;
       if (tex) {
@@ -111,7 +123,7 @@
         cap.position.y = bodyH + 0.4 + capH / 2; grp.add(cap);
         b.H = bodyH + 0.4 + capH; b.W = 1;
       }
-      grp.position.y = -b.H / 2;
+      grp.position.y = -b.H / 2; tone();
       b.ready = true; fit();
       if (o.onReady) o.onReady(b);
     }
@@ -141,9 +153,9 @@
     };
     b.update = (o) => {
       const needLoad = o.label !== undefined && o.label !== b.opts.label;
-      const keys = ['body', 'cap', 'capMetal', 'front', 'labelScale', 'labelOffset', 'useShape'];
+      const keys = ['body', 'cap', 'capMetal', 'front', 'labelScale', 'labelOffset', 'useShape', 'shine', 'labelBright'];
       const needBuild = keys.some((k) => o[k] !== undefined && o[k] !== b.opts[k]) || (o.shape !== undefined && JSON.stringify(o.shape) !== JSON.stringify(b.opts.shape));
-      Object.assign(b.opts, o);
+      Object.assign(b.opts, o); tone();
       if (needLoad) load(); else if (needBuild) build();
     };
     // Front view of the bottle as a transparent image (Blob, webp), cropped to the bottle.

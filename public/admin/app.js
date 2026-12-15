@@ -252,10 +252,90 @@ function Products({ user }) {
         <td class="n"><button class="btn sm ic" title="Move up" onClick=${() => mv(i, -1)}>↑</button> <button class="btn sm ic" title="Move down" onClick=${() => mv(i, 1)}>↓</button> <button class="btn sm" onClick=${() => setEdit(clone(p))}>Edit</button>${user.role === 'owner' ? html` <button class="btn sm ic d" title="Delete" onClick=${() => del(p)}>✕</button>` : null}</td></tr>`)}</table></div>`}</div>
     ${edit ? html`<${ProductEditor} p=${edit} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); load(); }} />` : null}`;
 }
+/* ---------- AI background remover (runs in this browser, free; model: U²-Net small, Apache-2.0) ---------- */
+let ortSession = null;
+async function aiSession() {
+  if (ortSession) return ortSession;
+  if (!window.ort) await new Promise((ok, bad) => { const sc = document.createElement('script'); sc.src = '/admin/vendor/ort/ort.wasm.min.js'; sc.onload = ok; sc.onerror = () => bad(new Error('Could not load the background remover')); document.head.append(sc); });
+  ort.env.wasm.wasmPaths = '/admin/vendor/ort/'; ort.env.wasm.numThreads = 1;
+  ortSession = await ort.InferenceSession.create('/admin/vendor/u2netp.onnx', { executionProviders: ['wasm'] });
+  return ortSession;
+}
+const loadImg = (src) => new Promise((ok, bad) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = () => bad(new Error('Could not open the photo')); i.src = src; });
+// box = {x,y,w,h} in 0..1 of the photo. Returns a canvas: the bottle on a transparent background, trimmed.
+async function removeBackground(img, box) {
+  const ses = await aiSession();
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const bx = Math.round(box.x * W), by = Math.round(box.y * H), bw = Math.max(8, Math.round(box.w * W)), bh = Math.max(8, Math.round(box.h * H));
+  const S = 320, c = document.createElement('canvas'); c.width = S; c.height = S;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, bx, by, bw, bh, 0, 0, S, S);
+  const px = x.getImageData(0, 0, S, S).data;
+  let mx = 1; for (let i = 0; i < px.length; i += 4) mx = Math.max(mx, px[i], px[i + 1], px[i + 2]);
+  const mean = [0.485, 0.456, 0.406], sd = [0.229, 0.224, 0.225], f = new Float32Array(3 * S * S);
+  for (let i = 0; i < S * S; i++) for (let k = 0; k < 3; k++) f[k * S * S + i] = (px[i * 4 + k] / mx - mean[k]) / sd[k];
+  const out = await ses.run({ [ses.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, S, S]) });
+  const m = out[ses.outputNames[0]].data;
+  let lo = Infinity, hi = -Infinity; for (let i = 0; i < S * S; i++) { lo = Math.min(lo, m[i]); hi = Math.max(hi, m[i]); }
+  const mc = document.createElement('canvas'); mc.width = S; mc.height = S; const mx2 = mc.getContext('2d'); const md = mx2.createImageData(S, S);
+  for (let i = 0; i < S * S; i++) { const v = (m[i] - lo) / (hi - lo || 1); md.data[i * 4 + 3] = Math.max(0, Math.min(255, Math.round(((v - 0.3) / 0.4) * 255))); }
+  mx2.putImageData(md, 0, 0);
+  const oc = document.createElement('canvas'); oc.width = bw; oc.height = bh; const o = oc.getContext('2d', { willReadFrequently: true });
+  o.drawImage(img, bx, by, bw, bh, 0, 0, bw, bh); o.globalCompositeOperation = 'destination-in'; o.imageSmoothingQuality = 'high'; o.drawImage(mc, 0, 0, bw, bh);
+  // trim to the bottle
+  const a = o.getImageData(0, 0, bw, bh).data; let x0 = bw, y0 = bh, x1 = -1, y1 = -1;
+  for (let yy = 0; yy < bh; yy++) for (let xx = 0; xx < bw; xx++) if (a[(yy * bw + xx) * 4 + 3] > 128) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
+  if (x1 < 0) throw new Error('No bottle found — draw a box around the bottle and try again');
+  const pad = Math.round(Math.max(x1 - x0, y1 - y0) * 0.03);
+  const tc = document.createElement('canvas'); tc.width = x1 - x0 + 1 + pad * 2; tc.height = y1 - y0 + 1 + pad * 2;
+  tc.getContext('2d').drawImage(oc, x0, y0, x1 - x0 + 1, y1 - y0 + 1, pad, pad, x1 - x0 + 1, y1 - y0 + 1);
+  return tc;
+}
+function CutOut({ src, name, onDone, onClose }) {
+  const [img, setImg] = useState(null); const [box, setBox] = useState({ x: 0, y: 0, w: 1, h: 1 });
+  const [res, setRes] = useState(null); const [busy, setBusy] = useState(''); const wrap = useRef(); const drag = useRef(null);
+  useEffect(() => { loadImg(src).then(setImg).catch((e) => toast(e.message, true)); }, [src]);
+  const run = async () => { setBusy('Removing the background… (the first time takes a little longer)'); try { const c = await removeBackground(img, box); setRes(c); } catch (e) { toast(e.message, true); } finally { setBusy(''); } };
+  useEffect(() => { if (img) run(); }, [img]);
+  const pos = (e) => { const r = wrap.current.getBoundingClientRect(); return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) }; };
+  const down = (e) => { e.preventDefault(); wrap.current.setPointerCapture(e.pointerId); drag.current = pos(e); setBox({ ...drag.current, w: 0, h: 0 }); };
+  const move = (e) => { if (!drag.current) return; const a = drag.current, b = pos(e); setBox({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) }); };
+  const up = () => { if (!drag.current) return; drag.current = null; setBox((b) => (b.w < 0.04 || b.h < 0.04 ? { x: 0, y: 0, w: 1, h: 1 } : b)); };
+  const use = async () => {
+    setBusy('Saving…');
+    try {
+      const blob = await new Promise((ok) => res.toBlob(ok, 'image/png'));
+      const fd = new FormData(); fd.append('file', new File([blob], (name || 'bottle') + '-cutout.png', { type: 'image/png' })); fd.append('name', (name || 'Bottle') + ' — cut out');
+      const r = await api('/media', { method: 'POST', form: fd }); onDone(r.media.url);
+    } catch (e) { toast(e.message, true); setBusy(''); }
+  };
+  return html`<${Modal} size="xw" title="Remove the background" onClose=${onClose} foot=${html`<button class="btn" onClick=${onClose}>Cancel</button><button class="btn" disabled=${!img || !!busy} onClick=${run}>Remove background again</button><button class="btn p" disabled=${!res || !!busy} onClick=${use}>Use this cut-out</button>`}>
+    <p class="small muted" style="margin:0 0 12px">The background is removed automatically. If part of the background stays or part of the bottle is lost, <b>drag a box around the bottle</b> on the left photo and press <b>Remove background again</b>.</p>
+    <div class="grid g2">
+      <div><div class="cutwrap" ref=${wrap} onPointerDown=${down} onPointerMove=${move} onPointerUp=${up}>${img ? html`<img src=${src} draggable="false" />` : html`<div class="muted" style="padding:40px">Loading…</div>`}
+        ${box.w < 1 || box.h < 1 ? html`<div class="cutbox" style=${`left:${box.x * 100}%;top:${box.y * 100}%;width:${box.w * 100}%;height:${box.h * 100}%`}></div>` : null}</div>
+        <p class="small muted" style="margin:6px 0 0">Your photo — drag to draw a box (optional)</p></div>
+      <div><div class="cutres checker">${res ? html`<img src=${res.toDataURL('image/png')} />` : html`<div class="muted" style="padding:40px;text-align:center">${busy || '…'}</div>`}</div>
+        <p class="small" style="margin:6px 0 0;color:var(--ok)">${busy ? busy : res ? 'Bottle cut out ✓ — the 3D shape and colours will be read from this' : ''}</p></div>
+    </div><//>`;
+}
+function ColourPick({ src, onPick, onClose }) {
+  const ref = useRef();
+  const pick = async (e) => {
+    const r = ref.current.getBoundingClientRect(), im = await loadImg(src);
+    const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(im, 0, 0);
+    const cx = Math.round(((e.clientX - r.left) / r.width) * c.width), cy = Math.round(((e.clientY - r.top) / r.height) * c.height), R = Math.max(2, Math.round(c.width / 150));
+    const d = x.getImageData(Math.max(0, cx - R), Math.max(0, cy - R), R * 2, R * 2).data; let n = 0, t = [0, 0, 0];
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) { n++; t[0] += d[i]; t[1] += d[i + 1]; t[2] += d[i + 2]; }
+    if (!n) return toast('That spot is see-through — click on the bottle', true);
+    onPick('#' + t.map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join(''));
+  };
+  return html`<div class="pickbox checker"><div class="row" style="margin-bottom:6px"><span class="small"><b>Click on the photo</b> to take that colour</span><span class="sp"></span><button class="btn sm" onClick=${onClose}>Close</button></div>
+    <img ref=${ref} src=${src} onClick=${pick} style="cursor:crosshair;max-height:280px;max-width:100%;display:block;margin:auto" /></div>`;
+}
 function Bottle3DPreview({ p, onBottle }) {
   const ref = useRef(); const bRef = useRef();
   const bo = p.bottle;
-  const opts = () => ({ label: p.label, body: bo.body, cap: bo.cap, capMetal: Number(bo.capMetal), front: Number(bo.front), labelScale: Number(bo.labelScale ?? 1), labelOffset: Number(bo.labelOffset ?? 0), shape: bo.shape || null, useShape: bo.useShape !== false });
+  const opts = () => ({ label: p.label, body: bo.body, cap: bo.cap, capMetal: Number(bo.capMetal), front: Number(bo.front), labelScale: Number(bo.labelScale ?? 1), labelOffset: Number(bo.labelOffset ?? 0), bright: bo.bright, light: bo.light, warm: bo.warm, shine: bo.shine, labelBright: bo.labelBright, shape: bo.shape || null, useShape: bo.useShape !== false });
   useEffect(() => {
     if (!window.NoviBottle3D || !NoviBottle3D.supported()) return;
     const b = NoviBottle3D.create(ref.current, opts());
@@ -266,7 +346,7 @@ function Bottle3DPreview({ p, onBottle }) {
     const stop = () => { auto = false; }; ref.current.addEventListener('pointerdown', stop);
     return () => { cancelAnimationFrame(raf); b.dispose(); };
   }, []);
-  useEffect(() => { bRef.current?.update(opts()); }, [p.label, bo.body, bo.cap, bo.capMetal, bo.front, bo.labelScale, bo.labelOffset, JSON.stringify(bo.shape), bo.useShape]);
+  useEffect(() => { bRef.current?.update(opts()); }, [p.label, bo.body, bo.cap, bo.capMetal, bo.front, bo.labelScale, bo.labelOffset, bo.bright, bo.light, bo.warm, bo.shine, bo.labelBright, JSON.stringify(bo.shape), bo.useShape]);
   if (!window.NoviBottle3D || !NoviBottle3D.supported()) return html`<div class="pv3d muted" style="display:grid;place-items:center">3D preview is not supported in this browser.</div>`;
   return html`<div class="pv3d" ref=${ref} style=${'--pbg:' + p.colors.bg}></div>`;
 }
@@ -274,6 +354,7 @@ const pct = (v) => Math.round(Number(v) * 100) + '%';
 function ProductEditor({ p: init, onClose, onSaved }) {
   const [p, setP] = useState(() => { const x = clone(init); x.bottle = { labelScale: 1, labelOffset: 0, useShape: true, photo: '', shape: null, ...x.bottle }; return x; });
   const [busy, setBusy] = useState(false); const [reading, setReading] = useState(''); const [snap, setSnap] = useState(false);
+  const [cut, setCut] = useState(null); const [picking, setPicking] = useState(null);
   const bottle = useRef();
   const up = (path, v) => setP((x) => { const y = clone(x); let t = y; const k = path.split('.'); k.slice(0, -1).forEach((s) => { t[s] = t[s] || {}; t = t[s]; }); t[k.at(-1)] = v; return y; });
   const save = async () => { setBusy(true); try { await run(() => api(p.id ? '/products/' + p.id : '/products', { method: p.id ? 'PUT' : 'POST', body: p }), 'Product saved'); onSaved(); } finally { setBusy(false); } };
@@ -321,10 +402,10 @@ function ProductEditor({ p: init, onClose, onSaved }) {
           <button class="btn sm g" disabled=${snap} onClick=${useSnapshot}>${snap ? 'Saving…' : 'Use as product photo'}</button></div>
         <div class="card" style="background:#fffafc">
           <h3 style="margin-bottom:6px">3D Bottle Builder</h3>
-          <p class="small muted" style="margin:0 0 12px">The 3D bottle copies the shape, cap and colours of your <b>product photo (mockup)</b> automatically. For an even closer match you can add a photo of the bottle <b>without its label</b> (straight from the side, plain light background) in ①.<br />② Upload the flat label strip — it wraps around the bottle.</p>
-          ${p.image ? html`<div class="row" style="margin:0 0 12px"><button class="btn sm" onClick=${() => readShape(p.image, 'product photo')}>Copy shape from the product photo</button></div>` : null}
-          <${MediaField} label="① Bottle photo" hint="optional — without the label" value=${bo.photo} onChange=${(v) => { up('bottle.photo', v); readShape(v); }} />
-          ${bo.photo ? html`<div class="row" style="margin:-4px 0 12px"><button class="btn sm" onClick=${() => readShape(bo.photo)}>Read shape again</button>${sh ? html`<${Tog} label="Use the shape from the photo" value=${bo.useShape !== false} onChange=${(v) => up('bottle.useShape', v)} />` : null}</div>` : null}
+          <p class="small muted" style="margin:0 0 12px">The 3D bottle copies the shape, cap and colours of your <b>product photo (mockup)</b> automatically. For an even closer match add a photo of the bottle <b>without its label</b> in ① — taken straight from the front; any background, it is removed automatically.<br />② Upload the flat label strip — it wraps around the bottle.</p>
+          ${p.image ? html`<div class="row" style="margin:0 0 12px;flex-wrap:wrap;gap:6px"><button class="btn sm" onClick=${() => readShape(p.image, 'product photo')}>Copy shape from the product photo</button><button class="btn sm" onClick=${() => setCut({ src: p.image, then: 'photo' })}>Product photo has a background? Cut it out first</button></div>` : null}
+          <${MediaField} label="① Bottle photo" hint="optional — without the label; any background" value=${bo.photo} onChange=${(v) => { if (v) setCut({ src: v, then: 'photo' }); else up('bottle.photo', v); }} />
+          ${bo.photo ? html`<div class="row" style="margin:-4px 0 12px;flex-wrap:wrap;gap:6px"><button class="btn sm" onClick=${() => setCut({ src: bo.photo, then: 'photo' })}>Remove background</button><button class="btn sm" onClick=${() => readShape(bo.photo)}>Read shape again</button>${sh ? html`<${Tog} label="Use the shape from the photo" value=${bo.useShape !== false} onChange=${(v) => up('bottle.useShape', v)} />` : null}</div>` : null}
           ${reading ? html`<p class="small" style="margin:-4px 0 12px;color:var(--ok)">${reading}</p>` : null}
           <${MediaField} label="② Label" hint="the full flat label strip" value=${p.label} onChange=${(v) => up('label', v)} />
           <${F} label=${'Label front: ' + pct(bo.front)} hint="turn the label until its front faces you"><input type="range" min="0" max="1" step="0.01" value=${bo.front} onInput=${(e) => up('bottle.front', Number(e.target.value))} /><//>
@@ -333,10 +414,22 @@ function ProductEditor({ p: init, onClose, onSaved }) {
             <${F} label=${'Label up / down: ' + Math.round(bo.labelOffset * 100)}><input type="range" min="-0.3" max="0.3" step="0.005" value=${bo.labelOffset} onInput=${(e) => up('bottle.labelOffset', Number(e.target.value))} /><//></div>
           ${sh && bo.useShape !== false ? html`<${F} label=${'Where the cap starts: ' + pct(capFrac)} hint="move if the cap colour starts in the wrong place"><input type="range" min="0.4" max="0.98" step="0.005" value=${capFrac} onInput=${(e) => up('bottle.shape', { ...sh, capY: +(Number(e.target.value) * sh.H).toFixed(4) })} /><//>` : null}
           <div class="grid g2"><${Color} label="Bottle colour" value=${bo.body} onChange=${(v) => up('bottle.body', v)} /><${Color} label="Cap colour" value=${bo.cap} onChange=${(v) => up('bottle.cap', v)} /></div>
+          ${bo.photo || p.image ? html`<div class="row" style="margin:-4px 0 10px;flex-wrap:wrap;gap:6px"><button class="btn sm" onClick=${() => setPicking('body')}>Pick bottle colour from photo</button><button class="btn sm" onClick=${() => setPicking('cap')}>Pick cap colour from photo</button></div>` : null}
+          ${picking ? html`<${ColourPick} src=${bo.photo || p.image} onClose=${() => setPicking(null)} onPick=${(c) => { up('bottle.' + picking, c); toast((picking === 'cap' ? 'Cap' : 'Bottle') + ' colour ' + c); }} />` : null}
+          <h3 style="margin:14px 0 6px">Colour balance</h3>
+          <div class="grid g2">
+            <${F} label=${'Brightness: ' + pct(bo.bright ?? 1)}><input type="range" min="0.4" max="1.8" step="0.01" value=${bo.bright ?? 1} onInput=${(e) => up('bottle.bright', Number(e.target.value))} /><//>
+            <${F} label=${'Light strength: ' + pct(bo.light ?? 1)} hint="low = soft, high = strong shadows"><input type="range" min="0.2" max="2" step="0.01" value=${bo.light ?? 1} onInput=${(e) => up('bottle.light', Number(e.target.value))} /><//>
+            <${F} label=${'Warm / cool: ' + Math.round((bo.warm ?? 0) * 100)} hint="left = cool blue, right = warm yellow"><input type="range" min="-1" max="1" step="0.01" value=${bo.warm ?? 0} onInput=${(e) => up('bottle.warm', Number(e.target.value))} /><//>
+            <${F} label=${'Shine: ' + pct(bo.shine ?? 0.5)} hint="glossy reflections on the bottle"><input type="range" min="0" max="1" step="0.01" value=${bo.shine ?? 0.5} onInput=${(e) => up('bottle.shine', Number(e.target.value))} /><//>
+            <${F} label=${'Label brightness: ' + pct(bo.labelBright ?? 1)}><input type="range" min="0.4" max="1.8" step="0.01" value=${bo.labelBright ?? 1} onInput=${(e) => up('bottle.labelBright', Number(e.target.value))} /><//>
+            <div style="align-self:end;padding-bottom:14px"><button class="btn sm" onClick=${() => setP((x) => ({ ...x, bottle: { ...x.bottle, bright: 1, light: 1, warm: 0, shine: 0.5, labelBright: 1 } }))}>Reset colour balance</button></div>
+          </div>
           <${F} label=${'Cap shine (metal): ' + pct(bo.capMetal)}><input type="range" min="0" max="1" step="0.05" value=${bo.capMetal} onInput=${(e) => up('bottle.capMetal', Number(e.target.value))} /><//>
           <p class="small muted" style="margin:0">Works best for round bottles and jars. Square or flat bottles, and see-through glass, can't be copied exactly.</p>
         </div>
-      </div></div><//>`;
+      </div></div>
+    ${cut ? html`<${CutOut} src=${cut.src} name=${p.sku || p.name} onClose=${() => setCut(null)} onDone=${(url) => { setCut(null); up('bottle.photo', url); readShape(url); }} />` : null}<//>`;
 }
 
 /* ================= site editor ================= */
