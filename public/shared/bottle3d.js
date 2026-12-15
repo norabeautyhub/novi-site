@@ -56,10 +56,15 @@
     function clear() {
       while (grp.children.length) { const m = grp.children.pop(); m.geometry?.dispose(); if (m.material) { if (m.material.map && m.material.map !== b.tex) m.material.map.dispose(); m.material.bumpMap?.dispose(); m.material.dispose(); } }
     }
-    const bodyMat = (o) => new T.MeshPhysicalMaterial({ color: o.body || '#f4f4f4', roughness: 0.28, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.12, side: T.DoubleSide });
-    const capMat = (o, rep) => { const metal = num(o.capMetal, 0); return new T.MeshPhysicalMaterial({ color: o.cap || '#f4f4f4', roughness: metal ? 0.25 : 0.45, metalness: metal, bumpMap: capBump(rep), bumpScale: 0.6, clearcoat: 0.4, side: T.DoubleSide }); };
+    // dark bottles reflect less of the bright studio, so black stays deep black like on the photo
+    const lum = (c) => { const x = new T.Color(c || '#f4f4f4'); return 0.2126 * x.r + 0.7152 * x.g + 0.0722 * x.b; };
+    // the studio lights make colours about twice as bright as on the photo; dark colours are pulled down
+    // so a black bottle renders black (white bottles stay bright white)
+    const darkFix = (c) => { const x = new T.Color(c || '#f4f4f4'), l = lum(c); return l < 0.5 ? x.multiplyScalar(0.45 + 0.55 * (l / 0.5)) : x; };
+    const bodyMat = (o) => { const d = lum(o.body) < 0.2; return new T.MeshPhysicalMaterial({ color: darkFix(o.body), roughness: d ? 0.34 : 0.28, metalness: 0, clearcoat: d ? 0.55 : 1, clearcoatRoughness: d ? 0.2 : 0.12, envMapIntensity: d ? 0.3 : 1, side: T.DoubleSide }); };
+    const capMat = (o, rep) => { const metal = num(o.capMetal, 0), d = !metal && lum(o.cap) < 0.2; return new T.MeshPhysicalMaterial({ color: metal ? o.cap || '#f4f4f4' : darkFix(o.cap), roughness: metal ? 0.25 : d ? 0.55 : 0.45, metalness: metal, bumpMap: capBump(rep), bumpScale: 0.6, clearcoat: d ? 0.15 : 0.4, envMapIntensity: d ? 0.35 : 1, side: T.DoubleSide }); };
     function labelMesh(tex, radius, height, centerY) {
-      const m = new T.Mesh(new T.CylinderGeometry(radius, radius, height, 128, 1, true, -Math.PI, Math.PI * 2), new T.MeshPhysicalMaterial({ map: tex, roughness: 0.42, clearcoat: 0.6, clearcoatRoughness: 0.25, envMapIntensity: 0.55 }));
+      const m = new T.Mesh(new T.CylinderGeometry(radius, radius, height, 128, 1, true, -Math.PI, Math.PI * 2), new T.MeshPhysicalMaterial({ map: tex, color: 0x8c8c8c, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.5, roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.3, envMapIntensity: 0.22 }));
       m.position.y = centerY; m.name = 'label'; return m;
     }
 
