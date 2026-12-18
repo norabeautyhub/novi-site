@@ -137,6 +137,8 @@ em{font-style:italic;font-weight:500}
 @keyframes nudge{50%{transform:translateX(12px)}}
 .fan{position:relative;height:min(60vh,480px)}
 .fan img{position:absolute;bottom:0;width:30%;filter:drop-shadow(0 24px 20px #8d2a5a40)}
+.fan img{width:calc(30% * var(--fs,1))}
+.fan.eq img{width:auto;height:calc(68% * var(--fs,1));max-width:none}
 .pcard{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr) minmax(0,.9fr);align-items:center;gap:clamp(12px,2vw,30px);padding:max(76px,calc(64px + 3vh)) max(5vw,16px) max(70px,calc(54px + 4vh))}
 .pcard .wm{position:absolute;left:50%;top:54%;transform:translate(-50%,-50%);font:700 clamp(80px,min(17vw,34vh),260px)/1 var(--f-brand);color:#fff;opacity:.55;white-space:nowrap;pointer-events:none;letter-spacing:-.02em}
 .pcard .txt{position:relative;z-index:3}

@@ -298,6 +298,22 @@
           }
           const yOf = (row) => (bot - row) / body;
           // label zone = the longest straight part of the body (below the cap)
+          // tidy the outline: a bottle is round and smooth, so remove the dents a busy photo or a white-on-white
+          // edge leaves behind. Sides between the base and the shoulder are straight, the shoulder only gets
+          // narrower going up, and the cap has one even width.
+          {
+            let sTop = -1, bEnd = -1;
+            for (let yy = capRow + 2; yy <= bot; yy++) if (sm[yy] >= body * 0.93) { sTop = yy; break; }
+            for (let yy = bot; yy > capRow; yy--) if (sm[yy] >= body * 0.93) { bEnd = yy; break; }
+            if (sTop > 0 && bEnd > sTop) {
+              for (let yy = sTop; yy <= bEnd; yy++) sm[yy] = Math.max(sm[yy], body);
+              for (let yy = bEnd + 1, m = body; yy <= bot; yy++) { m = Math.min(m, sm[yy]); sm[yy] = m; } // base only gets narrower going down
+              for (let yy = sTop - 1, m = body; yy > capRow; yy--) { m = Math.min(m, sm[yy]); sm[yy] = m; } // shoulder/neck only narrower going up
+            }
+            const cw = [...sm.slice(top, capRow + 1)].sort((a, c) => a - c), capW = cw[Math.floor(cw.length * 0.6)] || 0;
+            const round = Math.max(1, Math.round((capRow - top) * 0.08));
+            for (let yy = top; yy <= capRow; yy++) sm[yy] = yy - top < round ? Math.min(capW, Math.max(sm[yy], capW * 0.9)) : capW;
+          }
           let runA = -1, runB = -1, curA = -1;
           for (let yy = bot; yy >= capRow; yy--) {
             const straight = sm[yy] >= body * 0.95;

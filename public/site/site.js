@@ -102,7 +102,7 @@ const R = {
       <div class="counter" aria-hidden="true"><b class="cnt">01</b> / ${String(PR.length).padStart(2, '0')}</div>
       <div class="track">
         <div class="panel pintro"><div>${head}<p>${esc(s.text)}</p><span class="go">${esc(t('scrollGo'))} <i></i></span></div>
-          <div class="fan">${PR.slice(0, 4).map((p, i, a) => `<img src="${esc(p.image)}" alt="" style="left:${2 + i * (66 / Math.max(1, a.length - 1))}%;transform:rotate(${(i - (a.length - 1) / 2) * 8}deg);bottom:${i === 0 || i === a.length - 1 ? 4 : 12}%">`).join('')}</div></div>
+          <div class="fan${s.fanEqual !== false ? ' eq' : ''}" style="--fs:${Math.max(0.5, Math.min(1.5, Number(s.fanSize) || 1))}">${PR.slice(0, 4).map((p, i, a) => `<img src="${esc(p.image)}" alt="" style="left:${50 + (i - (a.length - 1) / 2) * 22 * Math.max(0.4, Math.min(1.6, Number(s.fanSpread) || 1))}%;transform:translateX(-50%) rotate(${(i - (a.length - 1) / 2) * 8}deg);bottom:${i === 0 || i === a.length - 1 ? 4 : 12}%">`).join('')}</div></div>
         ${PR.map((p, i) => `<article class="panel pcard" style="--c1:${esc(p.colors?.c1)};--c2:${esc(p.colors?.c2)};--pbg:${esc(p.colors?.bg)}" data-i="${i}">
           <div class="wm">${esc((p.name || '').split(' ')[0].toUpperCase())}</div>
           <div class="txt"><div class="kicker">${esc(p.kicker)}</div><h3>${esc(p.name)}</h3><p class="lead">${esc(p.lead)}</p>
@@ -131,6 +131,7 @@ const R = {
   },
 };
 $('#top').innerHTML = enabled.map((s) => (R[s.type] ? R[s.type](s) : '')).join('');
+trimFanImages();
 
 /* nav */
 const links = enabled.filter((s) => s.navLabel && document.getElementById(s.id)).map((s) => `<li><a href="#${esc(s.id)}">${esc(s.navLabel)}</a></li>`).join('');
@@ -297,6 +298,29 @@ if (hcar) { hcar.addEventListener('pointerenter', () => clearInterval(timer)); h
 if (items.length) setActive(0, true);
 if (slides.length && slides.length !== items.length) showMedia(0); else if (!items.length && slides.length) showMedia(0);
 
+/* ---------- products intro: cut the empty space around each mockup so all bottles show the same size ---------- */
+function trimFanImages() {
+  document.querySelectorAll('.fan.eq img').forEach((im) => {
+    const go = () => {
+      try {
+        const W = im.naturalWidth, H = im.naturalHeight; if (!W || !H) return;
+        const k = Math.min(1, 400 / Math.max(W, H)), w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
+        const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(im, 0, 0, w, h);
+        const d = x.getImageData(0, 0, w, h).data, bg = [d[0], d[1], d[2], d[3]];
+        const isBg = (i) => d[i + 3] < 20 || (bg[3] > 200 && Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1]) + Math.abs(d[i + 2] - bg[2]) < 30);
+        let x0 = w, y0 = h, x1 = -1, y1 = -1;
+        for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) if (!isBg((yy * w + xx) * 4)) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
+        if (x1 < 0) return;
+        const sx = x0 / k, sy = y0 / k, sw = (x1 - x0 + 1) / k, sh = (y1 - y0 + 1) / k;
+        if (sw > W * 0.97 && sh > H * 0.97) return; // nothing to cut
+        const o = document.createElement('canvas'); o.width = Math.round(sw); o.height = Math.round(sh);
+        o.getContext('2d').drawImage(im, sx, sy, sw, sh, 0, 0, o.width, o.height);
+        o.toBlob((b) => { if (b) { im.onload = null; im.src = URL.createObjectURL(b); } }, 'image/png');
+      } catch (e) { /* photo from another site: keep it as it is */ }
+    };
+    if (im.complete && im.naturalWidth) go(); else im.addEventListener('load', go, { once: true });
+  });
+}
 /* ---------- animations ---------- */
 let heroScroll = () => {};
 const L = $('#loader');

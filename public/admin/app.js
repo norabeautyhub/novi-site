@@ -277,8 +277,11 @@ async function removeBackground(img, box) {
   const ses = await aiSession();
   const W = img.naturalWidth, H = img.naturalHeight;
   const bx = Math.round(box.x * W), by = Math.round(box.y * H), bw = Math.max(8, Math.round(box.w * W)), bh = Math.max(8, Math.round(box.h * H));
-  const S = 320, c = document.createElement('canvas'); c.width = S; c.height = S;
-  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, bx, by, bw, bh, 0, 0, S, S);
+  // the AI works on a 320×320 picture; give the bottle a little border so its edges (and a pale cap) aren't lost at the frame
+  const S = 320, P = 16, c = document.createElement('canvas'); c.width = S; c.height = S;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  { const e = document.createElement('canvas'); e.width = 1; e.height = 1; const ex = e.getContext('2d'); ex.drawImage(img, bx, by, 1, 1, 0, 0, 1, 1); const q = ex.getImageData(0, 0, 1, 1).data; x.fillStyle = `rgb(${q[0]},${q[1]},${q[2]})`; x.fillRect(0, 0, S, S); }
+  x.drawImage(img, bx, by, bw, bh, P, P, S - 2 * P, S - 2 * P);
   const px = x.getImageData(0, 0, S, S).data;
   let mx = 1; for (let i = 0; i < px.length; i += 4) mx = Math.max(mx, px[i], px[i + 1], px[i + 2]);
   const mean = [0.485, 0.456, 0.406], sd = [0.229, 0.224, 0.225], f = new Float32Array(3 * S * S);
@@ -287,10 +290,10 @@ async function removeBackground(img, box) {
   const m = out[ses.outputNames[0]].data;
   let lo = Infinity, hi = -Infinity; for (let i = 0; i < S * S; i++) { lo = Math.min(lo, m[i]); hi = Math.max(hi, m[i]); }
   const mc = document.createElement('canvas'); mc.width = S; mc.height = S; const mx2 = mc.getContext('2d'); const md = mx2.createImageData(S, S);
-  for (let i = 0; i < S * S; i++) { const v = (m[i] - lo) / (hi - lo || 1); md.data[i * 4 + 3] = Math.max(0, Math.min(255, Math.round(((v - 0.3) / 0.4) * 255))); }
+  for (let i = 0; i < S * S; i++) { const v = (m[i] - lo) / (hi - lo || 1); md.data[i * 4 + 3] = Math.max(0, Math.min(255, Math.round(((v - 0.15) / 0.35) * 255))); }
   mx2.putImageData(md, 0, 0);
   const oc = document.createElement('canvas'); oc.width = bw; oc.height = bh; const o = oc.getContext('2d', { willReadFrequently: true });
-  o.drawImage(img, bx, by, bw, bh, 0, 0, bw, bh); o.globalCompositeOperation = 'destination-in'; o.imageSmoothingQuality = 'high'; o.drawImage(mc, 0, 0, bw, bh);
+  o.drawImage(img, bx, by, bw, bh, 0, 0, bw, bh); o.globalCompositeOperation = 'destination-in'; o.imageSmoothingQuality = 'high'; o.drawImage(mc, P, P, S - 2 * P, S - 2 * P, 0, 0, bw, bh);
   // trim to the bottle
   const a = o.getImageData(0, 0, bw, bh).data; let x0 = bw, y0 = bh, x1 = -1, y1 = -1;
   for (let yy = 0; yy < bh; yy++) for (let xx = 0; xx < bw; xx++) if (a[(yy * bw + xx) * 4 + 3] > 128) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
@@ -372,7 +375,22 @@ function ProductEditor({ p: init, onClose, onSaved }) {
     if (!url || !window.NoviBottle3D?.analyzePhoto) return;
     setReading('Reading the bottle shape…');
     try {
-      const r = await NoviBottle3D.analyzePhoto(url);
+      // a photo with a solid background (no see-through parts): let the AI cut the bottle out first,
+      // so the edges of a white bottle on a white/busy background are found properly
+      let src = url, tmp = null;
+      try {
+        const im = await loadImg(url), k = Math.min(1, 64 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(im.naturalWidth * k)); c.height = Math.max(1, Math.round(im.naturalHeight * k));
+        const cx = c.getContext('2d', { willReadFrequently: true }); cx.drawImage(im, 0, 0, c.width, c.height);
+        const d = cx.getImageData(0, 0, c.width, c.height).data; let see = 0; for (let i = 3; i < d.length; i += 4) if (d[i] < 200) see++;
+        // only for a busy background: a plain one (all edge pixels the same colour) is read well without the AI
+        const edge = []; for (let xx = 0; xx < c.width; xx++) edge.push(xx, (c.height - 1) * c.width + xx); for (let yy = 0; yy < c.height; yy++) edge.push(yy * c.width, yy * c.width + c.width - 1);
+        const avg = [0, 1, 2].map((k) => edge.reduce((t, i) => t + d[i * 4 + k], 0) / edge.length);
+        const busy = edge.filter((i) => Math.abs(d[i * 4] - avg[0]) + Math.abs(d[i * 4 + 1] - avg[1]) + Math.abs(d[i * 4 + 2] - avg[2]) > 45).length > edge.length * 0.08;
+        if (see < d.length / 4 * 0.02 && busy) { setReading('Cutting the bottle out of the photo…'); const cut = await removeBackground(im, { x: 0, y: 0, w: 1, h: 1 }); tmp = URL.createObjectURL(await new Promise((ok) => cut.toBlob(ok, 'image/png'))); src = tmp; setReading('Reading the bottle shape…'); }
+      } catch (e) { /* fall back to reading the photo as it is */ }
+      const r = await NoviBottle3D.analyzePhoto(src);
+      if (tmp) URL.revokeObjectURL(tmp);
       setP((x) => ({ ...x, bottle: { ...x.bottle, shape: r.shape, body: r.body, cap: r.cap, capMetal: 0, useShape: true, labelOffset: 0, labelScale: 1 } }));
       setReading((from ? 'Shape, cap and colours copied from the ' + from : 'Shape, cap and colours read from the photo') + (r.confident ? ' ✓' : ' ✓ — the cap edge was not clear, check "Where the cap starts" below'));
     } catch (e) { setReading(''); toast(e.message, true); }
@@ -469,6 +487,10 @@ function SectionForm({ s, set }) {
     <${Text} label="Script line" value=${s.kicker} onChange=${(v) => u('kicker', v)} /><${Text} label="Heading" value=${s.title} onChange=${(v) => u('title', v)} /><${Text} label="Text" multi value=${s.text} onChange=${(v) => u('text', v)} />
     <${F} label="Layout"><${Seg} value=${s.layout} onChange=${(v) => u('layout', v)} options=${[['scroll', 'Side-scroll showcase'], ['grid', 'Grid of cards']]} /><//>
     ${s.layout !== 'grid' ? html`<div style="margin-bottom:12px"><${Tog} label="3D bottles (needs a label on the product)" value=${s.use3d !== false} onChange=${(v) => u('use3d', v)} /></div>` : null}
+    ${s.layout !== 'grid' ? html`<div class="card" style="margin-bottom:12px"><h3 style="margin:0 0 10px">Mockups on the first screen</h3>
+      <div style="margin-bottom:10px"><${Tog} label="Same size for all mockups (cuts the empty space around each photo)" value=${s.fanEqual !== false} onChange=${(v) => u('fanEqual', v)} /></div>
+      <div class="grid g2"><${F} label=${'Mockup size: ' + Math.round((s.fanSize ?? 1) * 100) + '%'}><input type="range" min="0.5" max="1.5" step="0.01" value=${s.fanSize ?? 1} onInput=${(e) => u('fanSize', Number(e.target.value))} /><//>
+      <${F} label=${'Spacing: ' + Math.round((s.fanSpread ?? 1) * 100) + '%'} hint="lower = bottles closer together"><input type="range" min="0.4" max="1.6" step="0.01" value=${s.fanSpread ?? 1} onInput=${(e) => u('fanSpread', Number(e.target.value))} /><//></div></div>` : null}
     <${Text} label="Small note" value=${s.sampleNote} onChange=${(v) => u('sampleNote', v)} />
     <p class="small muted">Edit the products themselves on the Products page.</p>`;
   if (s.type === 'ingredients') return html`${nav}
