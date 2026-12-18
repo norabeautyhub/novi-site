@@ -600,6 +600,7 @@ function SiteEditor({ user }) {
         <${Tog} label="Opening logo animation (loader)" value=${A.loader !== false} onChange=${(v) => up('animations.loader', v)} />
         <${Tog} label="Smooth scrolling" value=${A.smoothScroll !== false} onChange=${(v) => up('animations.smoothScroll', v)} />
         <${Tog} label="Gold & pink sparkles in the hero" value=${A.sparkles !== false} onChange=${(v) => up('animations.sparkles', v)} />
+        <${Tog} label="Products: snap to a whole panel when you stop scrolling" value=${A.snap !== false} onChange=${(v) => up('animations.snap', v)} />
         <${F} label=${'Scroll smoothness: ' + (A.smoothness ?? 0.14)} hint="lower = softer and slower, higher = snappier"><input type="range" min="0.05" max="0.4" step="0.01" value=${A.smoothness ?? 0.14} onInput=${(e) => up('animations.smoothness', Number(e.target.value))} /><//></div></div>` : null}
     ${tab === 'texts' ? html`<div class="banner pink" style="margin-bottom:14px">Change any word shown on the website. Leave a box empty to use the English default (shown in grey). Sinhala works too. In WhatsApp messages keep {product}, {price} and {order} — they are filled in automatically.</div>
       <div class="grid g2">${TEXT_GROUPS.map(([g, list]) => html`<div class="card"><h2 style="margin-bottom:12px">${g}</h2>${list.map(([k, d]) => html`<${Text} label=${d.length > 34 ? d.slice(0, 34) + '…' : d} multi=${k.startsWith('wa')} value=${(c.texts || {})[k] || ''} ph=${d} onChange=${(v) => up('texts.' + k, v)} />`)}</div>`)}</div>` : null}

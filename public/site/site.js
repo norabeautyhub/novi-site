@@ -434,7 +434,9 @@ if (!animOn) {
     const spinFor = (b, p) => { b.spin = (p - 0.5) * Math.PI * 2.2; };
     mm.add('(min-width:861px)', () => {
       const dist = () => track.scrollWidth - innerWidth;
-      const tw = gsap.to(track, { x: () => -dist(), ease: 'none', scrollTrigger: { trigger: prodSec, start: 'top top', end: () => '+=' + dist() * 1.2, pin: true, scrub: 0.8, invalidateOnRefresh: true, anticipatePin: 1, onUpdate: (s) => setCol(s.progress * PR.length) } });
+      const tw = gsap.to(track, { x: () => -dist(), ease: 'none', scrollTrigger: { trigger: prodSec, start: 'top top', end: () => '+=' + dist() * 1.2, pin: true, scrub: 0.8, invalidateOnRefresh: true, anticipatePin: 1, onUpdate: (s) => setCol(s.progress * PR.length),
+        // snap: when scrolling stops between two panels, glide to the nearest whole panel
+        snap: AN.snap !== false ? { snapTo: (v) => { const d = dist() || 1, stops = $$('.track > .panel', prodSec).map((el) => Math.min(1, el.offsetLeft / d)); return stops.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a), 0); }, duration: { min: 0.25, max: 0.8 }, delay: 0.12, ease: 'power2.inOut', inertia: false } : false } });
       $$('.pcard', prodSec).forEach((c, i) => {
         const b = bottles[i];
         ScrollTrigger.create({ trigger: c, containerAnimation: tw, start: 'left right', end: 'right left', onUpdate: (s) => { if (b) spinFor(b, s.progress); } });
