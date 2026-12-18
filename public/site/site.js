@@ -243,8 +243,8 @@ if (prodSec && prodCfg.use3d !== false && window.NoviBottle3D && NoviBottle3D.su
     if (b) {
       b.i = i; bottles[i] = b;
       // no saved shape yet: copy the shape and cap from the product photo so the 3D bottle looks like it
-      if (!(bo.shape && bo.shape.pts) && bo.useShape !== false && p.image && NoviBottle3D.analyzePhoto)
-        NoviBottle3D.analyzePhoto(p.image).then((r) => b.update({ shape: r.shape })).catch(() => {});
+      if (!(bo.shape && bo.shape.pts) && bo.useShape !== false && (bo.photo || p.image) && NoviBottle3D.analyzePhoto)
+        NoviBottle3D.analyzePhoto(bo.photo || p.image).then((r) => b.update({ shape: r.shape })).catch(() => {});
     }
   });
 }

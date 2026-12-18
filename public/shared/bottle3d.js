@@ -334,6 +334,13 @@
           resolve({
             shape: { v: SHAPE_V, pts, H: +yOf(top).toFixed(4), capY: +yOf(capRow).toFixed(4), labelY0: +yOf(runA - inset).toFixed(4), labelY1: +yOf(runB + inset).toFixed(4) },
             body: hex(bodyCol), cap: hex(capCol), confident: best >= 22,
+            // where the bottle sits in the photo (to draw the outline over it) and whether it is cut off at a side
+            trace: (() => {
+              const mids = []; for (let yy = top; yy <= bot; yy++) if (L[yy] >= 0) mids.push((L[yy] + Rr[yy]) / 2);
+              mids.sort((a, c) => a - c);
+              let cutL = 0, cutR = 0; for (let yy = top; yy <= bot; yy++) { const e = 0; if (L[yy] >= 0 && L[yy] <= e) cutL++; if (Rr[yy] >= w - 1 - e) cutR++; }
+              return { w, h, cx: mids[mids.length >> 1] || w / 2, unit: body, bot, cutOff: cutL > rowsH * 0.15 || cutR > rowsH * 0.15 || top <= 0 };
+            })(),
           });
         } catch (e) { reject(e); }
       };

@@ -345,6 +345,29 @@ function ColourPick({ src, onPick, onClose }) {
   return html`<div class="pickbox checker"><div class="row" style="margin-bottom:6px"><span class="small"><b>Click on the photo</b> to take that colour</span><span class="sp"></span><button class="btn sm" onClick=${onClose}>Close</button></div>
     <img ref=${ref} src=${src} onClick=${pick} style="cursor:crosshair;max-height:280px;max-width:100%;display:block;margin:auto" /></div>`;
 }
+// shows which photo the 3D shape was read from, with the shape drawn over it in red
+function ShapeCheck({ src, trace, shape, from }) {
+  const ref = useRef(); const [tr, setTr] = useState(trace || null); const [err, setErr] = useState('');
+  useEffect(() => { setTr(trace || null); if (!trace && src) NoviBottle3D.analyzePhoto(src).then((r) => setTr(r.trace)).catch(() => setErr('x')); }, [src, trace]);
+  useEffect(() => {
+    if (!tr || !ref.current) return;
+    loadImg(src).then((im) => {
+      const c = ref.current, k = 260 / tr.h; c.width = Math.round(tr.w * k); c.height = 260;
+      const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+      const u = tr.unit * k, cx = tr.cx * k, by = tr.bot * k, pts = [...shape.pts].sort((a, b) => a[1] - b[1]);
+      x.lineWidth = 2; x.strokeStyle = '#e0245e'; x.beginPath();
+      pts.forEach(([r, y], i) => { const X = cx + r * u, Y = by - y * u; i ? x.lineTo(X, Y) : x.moveTo(X, Y); });
+      [...pts].reverse().forEach(([r, y]) => x.lineTo(cx - r * u, by - y * u)); x.closePath(); x.stroke();
+      const cy = by - shape.capY * u; x.setLineDash([5, 4]); x.strokeStyle = '#c99a2e'; x.beginPath(); x.moveTo(cx - u * 1.1, cy); x.lineTo(cx + u * 1.1, cy); x.stroke();
+    }).catch(() => {});
+  }, [tr, src, JSON.stringify(shape)]);
+  return html`<div style="margin:0 0 12px;border:1px solid var(--line,#f1d7e2);border-radius:12px;padding:10px">
+    <div class="small" style="margin-bottom:6px">Shape is read from: <b>${from}</b></div>
+    ${err ? null : html`<div class="checker" style="border-radius:8px;text-align:center"><canvas ref=${ref} style="max-width:100%;height:260px;display:inline-block"></canvas></div>
+    <p class="small muted" style="margin:6px 0 0">Red line = the 3D shape · dashed gold line = where the cap starts. It should sit right on the bottle's edges.</p>`}
+    ${tr && tr.cutOff ? html`<div style="margin-top:8px;background:#ffe8ec;border:1px solid #f4a7b9;border-radius:10px;padding:8px 10px"><b>The bottle is cut off at the edge of this photo,</b> so its real shape can't be read. Use a photo that shows the whole bottle with some space around it.</div>` : null}
+  </div>`;
+}
 function Bottle3DPreview({ p, onBottle }) {
   const ref = useRef(); const bRef = useRef();
   const bo = p.bottle;
@@ -367,7 +390,7 @@ const pct = (v) => Math.round(Number(v) * 100) + '%';
 function ProductEditor({ p: init, onClose, onSaved }) {
   const [p, setP] = useState(() => { const x = clone(init); x.bottle = { labelScale: 1, labelOffset: 0, useShape: true, photo: '', shape: null, ...x.bottle }; return x; });
   const [busy, setBusy] = useState(false); const [reading, setReading] = useState(''); const [snap, setSnap] = useState(false);
-  const [cut, setCut] = useState(null); const [picking, setPicking] = useState(null);
+  const [cut, setCut] = useState(null); const [picking, setPicking] = useState(null); const [view, setView] = useState(null);
   const bottle = useRef();
   const up = (path, v) => setP((x) => { const y = clone(x); let t = y; const k = path.split('.'); k.slice(0, -1).forEach((s) => { t[s] = t[s] || {}; t = t[s]; }); t[k.at(-1)] = v; return y; });
   const save = async () => { setBusy(true); try { await run(() => api(p.id ? '/products/' + p.id : '/products', { method: p.id ? 'PUT' : 'POST', body: p }), 'Product saved'); onSaved(); } finally { setBusy(false); } };
@@ -390,7 +413,8 @@ function ProductEditor({ p: init, onClose, onSaved }) {
         if (see < d.length / 4 * 0.02 && busy) { setReading('Cutting the bottle out of the photo…'); const cut = await removeBackground(im, { x: 0, y: 0, w: 1, h: 1 }); tmp = URL.createObjectURL(await new Promise((ok) => cut.toBlob(ok, 'image/png'))); src = tmp; setReading('Reading the bottle shape…'); }
       } catch (e) { /* fall back to reading the photo as it is */ }
       const r = await NoviBottle3D.analyzePhoto(src);
-      if (tmp) URL.revokeObjectURL(tmp);
+      r.shape.src = from ? 'product' : 'photo';
+      setView({ src, trace: r.trace });
       setP((x) => ({ ...x, bottle: { ...x.bottle, shape: r.shape, body: r.body, cap: r.cap, capMetal: 0, useShape: true, labelOffset: 0, labelScale: 1 } }));
       setReading((from ? 'Shape, cap and colours copied from the ' + from : 'Shape, cap and colours read from the photo') + (r.confident ? ' ✓' : ' ✓ — the cap edge was not clear, check "Where the cap starts" below'));
     } catch (e) { setReading(''); toast(e.message, true); }
@@ -433,8 +457,10 @@ function ProductEditor({ p: init, onClose, onSaved }) {
           <p class="small muted" style="margin:0 0 12px">The 3D bottle copies the shape, cap and colours of your <b>product photo (mockup)</b> automatically. For an even closer match add a photo of the bottle <b>without its label</b> in ① — taken straight from the front; any background, it is removed automatically.<br />② Upload the flat label strip — it wraps around the bottle.</p>
           ${sh && bo.useShape !== false && (sh.v || 0) < (window.NoviBottle3D?.SHAPE_V || 0) ? html`<div class="banner" style="margin:0 0 12px;background:#fff4e0;border:1px solid #f3c98a;border-radius:12px;padding:10px 12px">
             <b>This bottle shape was read by an older version.</b> The shape reader is better now — read it again for a closer match.
-            <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">${bo.photo ? html`<button class="btn sm p" onClick=${() => readShape(bo.photo)}>Read shape again from the bottle photo</button>` : null}${p.image ? html`<button class="btn sm${bo.photo ? '' : ' p'}" onClick=${() => readShape(p.image, 'product photo')}>Copy shape from the product photo</button>` : null}</div></div>` : null}
-          ${p.image ? html`<div class="row" style="margin:0 0 12px;flex-wrap:wrap;gap:6px"><button class="btn sm" onClick=${() => readShape(p.image, 'product photo')}>Copy shape from the product photo</button><button class="btn sm" onClick=${() => setCut({ src: p.image, then: 'photo' })}>Product photo has a background? Cut it out first</button></div>` : null}
+            <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">${bo.photo ? html`<button class="btn sm p" onClick=${() => readShape(bo.photo)}>Read shape again from the bottle photo</button>` : null}${p.image && !bo.photo ? html`<button class="btn sm p" onClick=${() => readShape(p.image, 'product photo')}>Copy shape from the product photo</button>` : null}</div></div>` : null}
+          ${p.image && !bo.photo ? html`<div class="row" style="margin:0 0 12px;flex-wrap:wrap;gap:6px"><button class="btn sm" onClick=${() => readShape(p.image, 'product photo')}>Copy shape from the product photo</button><button class="btn sm" onClick=${() => setCut({ src: p.image, then: 'photo' })}>Product photo has a background? Cut it out first</button></div>` : null}
+          ${bo.photo && sh && bo.useShape !== false && sh.src !== 'photo' ? html`<div style="margin:0 0 12px;background:#fff4e0;border:1px solid #f3c98a;border-radius:12px;padding:10px 12px"><b>The shape is not from your bottle photo ①.</b> <button class="btn sm p" style="margin-left:6px" onClick=${() => readShape(bo.photo)}>Read the shape from the bottle photo</button></div>` : null}
+          ${sh && bo.useShape !== false && (view?.src || bo.photo || p.image) ? html`<${ShapeCheck} src=${view?.src || (sh.src === 'product' ? p.image : bo.photo || p.image)} trace=${view?.trace} shape=${sh} from=${sh.src === 'product' || (!sh.src && !bo.photo) ? 'the product photo (mockup)' : 'your bottle photo ①'} />` : null}
           <${MediaField} label="① Bottle photo" hint="optional — without the label; any background" value=${bo.photo} onChange=${(v) => { if (v) setCut({ src: v, then: 'photo' }); else up('bottle.photo', v); }} />
           ${bo.photo ? html`<div class="row" style="margin:-4px 0 12px;flex-wrap:wrap;gap:6px"><button class="btn sm" onClick=${() => setCut({ src: bo.photo, then: 'photo' })}>Remove background</button><button class="btn sm" onClick=${() => readShape(bo.photo)}>Read shape again</button>${sh ? html`<${Tog} label="Use the shape from the photo" value=${bo.useShape !== false} onChange=${(v) => up('bottle.useShape', v)} />` : null}</div>` : null}
           ${reading ? html`<p class="small" style="margin:-4px 0 12px;color:var(--ok)">${reading}</p>` : null}
