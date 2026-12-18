@@ -102,7 +102,7 @@ const R = {
       <div class="counter" aria-hidden="true"><b class="cnt">01</b> / ${String(PR.length).padStart(2, '0')}</div>
       <div class="track">
         <div class="panel pintro"><div>${head}<p>${esc(s.text)}</p><span class="go">${esc(t('scrollGo'))} <i></i></span></div>
-          <div class="fan${s.fanEqual !== false ? ' eq' : ''}" style="--fs:${Math.max(0.5, Math.min(1.5, Number(s.fanSize) || 1))}">${PR.slice(0, 4).map((p, i, a) => `<img src="${esc(p.image)}" alt="" style="left:${50 + (i - (a.length - 1) / 2) * 22 * Math.max(0.4, Math.min(1.6, Number(s.fanSpread) || 1))}%;transform:translateX(-50%) rotate(${(i - (a.length - 1) / 2) * 8}deg);bottom:${i === 0 || i === a.length - 1 ? 4 : 12}%">`).join('')}</div></div>
+          <div class="fan${s.fanEqual !== false ? ' eq' : ''}" data-spread="${Math.max(0.4, Math.min(1.6, Number(s.fanSpread) || 1))}" style="--fs:${Math.max(0.5, Math.min(1.5, Number(s.fanSize) || 1))}">${PR.slice(0, 4).map((p, i, a) => `<img src="${esc(p.image)}" alt="" style="left:${50 + (i - (a.length - 1) / 2) * 22 * Math.max(0.4, Math.min(1.6, Number(s.fanSpread) || 1))}%;transform:rotate(${(i - (a.length - 1) / 2) * 8}deg);bottom:${i === 0 || i === a.length - 1 ? 4 : 12}%">`).join('')}</div></div>
         ${PR.map((p, i) => `<article class="panel pcard" style="--c1:${esc(p.colors?.c1)};--c2:${esc(p.colors?.c2)};--pbg:${esc(p.colors?.bg)}" data-i="${i}">
           <div class="wm">${esc((p.name || '').split(' ')[0].toUpperCase())}</div>
           <div class="txt"><div class="kicker">${esc(p.kicker)}</div><h3>${esc(p.name)}</h3><p class="lead">${esc(p.lead)}</p>
@@ -299,6 +299,19 @@ if (items.length) setActive(0, true);
 if (slides.length && slides.length !== items.length) showMedia(0); else if (!items.length && slides.length) showMedia(0);
 
 /* ---------- products intro: cut the empty space around each mockup so all bottles show the same size ---------- */
+// place the mockups so the whole row always fits inside its box (first bottle's left edge to last bottle's right edge),
+// whatever the screen size; Spacing 100% = fill the box, lower = closer together
+function layoutFan() {
+  document.querySelectorAll('.fan').forEach((f) => {
+    const imgs = [...f.querySelectorAll('img')], W = f.clientWidth, sp = Number(f.dataset.spread) || 1;
+    if (!imgs.length || !W) return;
+    const ws = imgs.map((im) => im.getBoundingClientRect().width || 0);
+    if (imgs.length === 1) { imgs[0].style.left = W / 2 - imgs[0].offsetWidth / 2 + 'px'; return; }
+    const a = ws[0] / 2, z = W - ws[ws.length - 1] / 2, mid = (a + z) / 2;
+    imgs.forEach((im, i) => { const c = a + ((z - a) * i) / (imgs.length - 1); const x = Math.max(ws[i] / 2, Math.min(W - ws[i] / 2, mid + (c - mid) * Math.min(1, sp))); im.style.left = x - im.offsetWidth / 2 + 'px'; }); // centre at x, never past the box edges
+  });
+}
+addEventListener('resize', () => layoutFan());
 function trimFanImages() {
   document.querySelectorAll('.fan.eq img').forEach((im) => {
     const go = () => {
@@ -315,11 +328,13 @@ function trimFanImages() {
         if (sw > W * 0.97 && sh > H * 0.97) return; // nothing to cut
         const o = document.createElement('canvas'); o.width = Math.round(sw); o.height = Math.round(sh);
         o.getContext('2d').drawImage(im, sx, sy, sw, sh, 0, 0, o.width, o.height);
-        o.toBlob((b) => { if (b) { im.onload = null; im.src = URL.createObjectURL(b); } }, 'image/png');
+        o.toBlob((b) => { if (b) { im.addEventListener('load', layoutFan, { once: true }); im.src = URL.createObjectURL(b); } }, 'image/png');
       } catch (e) { /* photo from another site: keep it as it is */ }
     };
     if (im.complete && im.naturalWidth) go(); else im.addEventListener('load', go, { once: true });
   });
+  document.querySelectorAll('.fan img').forEach((im) => (im.complete ? 0 : im.addEventListener('load', layoutFan, { once: true })));
+  layoutFan();
 }
 /* ---------- animations ---------- */
 let heroScroll = () => {};

@@ -519,7 +519,7 @@ function SectionForm({ s, set }) {
     ${s.layout !== 'grid' ? html`<div class="card" style="margin-bottom:12px"><h3 style="margin:0 0 10px">Mockups on the first screen</h3>
       <div style="margin-bottom:10px"><${Tog} label="Same size for all mockups (cuts the empty space around each photo)" value=${s.fanEqual !== false} onChange=${(v) => u('fanEqual', v)} /></div>
       <div class="grid g2"><${F} label=${'Mockup size: ' + Math.round((s.fanSize ?? 1) * 100) + '%'}><input type="range" min="0.5" max="1.5" step="0.01" value=${s.fanSize ?? 1} onInput=${(e) => u('fanSize', Number(e.target.value))} /><//>
-      <${F} label=${'Spacing: ' + Math.round((s.fanSpread ?? 1) * 100) + '%'} hint="lower = bottles closer together"><input type="range" min="0.4" max="1.6" step="0.01" value=${s.fanSpread ?? 1} onInput=${(e) => u('fanSpread', Number(e.target.value))} /><//></div></div>` : null}
+      <${F} label=${'Spacing: ' + Math.round((s.fanSpread ?? 1) * 100) + '%'} hint="100% = spread across the space, lower = closer together"><input type="range" min="0.4" max="1" step="0.01" value=${Math.min(1, s.fanSpread ?? 1)} onInput=${(e) => u('fanSpread', Number(e.target.value))} /><//></div></div>` : null}
     <${Text} label="Small note" value=${s.sampleNote} onChange=${(v) => u('sampleNote', v)} />
     <p class="small muted">Edit the products themselves on the Products page.</p>`;
   if (s.type === 'ingredients') return html`${nav}
