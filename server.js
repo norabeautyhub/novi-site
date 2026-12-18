@@ -1,3 +1,4 @@
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const compression = require('compression');
@@ -23,7 +24,16 @@ const long = { maxAge: '7d' };
 app.use('/site', express.static(path.join(pub, 'site'), long));
 app.use('/shared', express.static(path.join(pub, 'shared'), { maxAge: '1h' }));
 app.use('/uploads', express.static(config.uploadDir, { maxAge: '30d' }));
-app.use('/admin', express.static(path.join(pub, 'admin'), { maxAge: 0, index: 'index.html' }));
+// the admin page itself is sent by the app (not as a plain file) so its file addresses carry the current version
+const assetVer = require('./src/assetver');
+const adminTpl = path.join(__dirname, 'views', 'admin.html');
+app.get(['/admin', '/admin/', '/admin/index.html'], (req, res) => {
+  if (req.path === '/admin') return res.redirect(301, '/admin/');
+  if (!config.isProd) assetVer.refresh();
+  res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.type('html').send(fs.readFileSync(adminTpl, 'utf8').replace(/\{\{V\}\}/g, assetVer.get()));
+});
+app.use('/admin', express.static(path.join(pub, 'admin'), { maxAge: 0, index: false }));
 
 app.use('/api/v1', require('./src/routes/apiv1'));
 app.use(auth.attachUser);

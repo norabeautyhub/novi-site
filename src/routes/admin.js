@@ -104,7 +104,7 @@ function cleanShape(s) {
   const n = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
   const pts = s.pts.slice(0, 200).map((p) => [n(p?.[0], 0, 5), n(p?.[1], 0, 50)]);
   const H = n(s.H, 0.5, 50);
-  return { pts, H, capY: n(s.capY, 0, H), labelY0: n(s.labelY0, 0, H), labelY1: n(s.labelY1, 0, H) };
+  return { v: Math.round(n(s.v, 0, 99)), pts, H, capY: n(s.capY, 0, H), labelY0: n(s.labelY0, 0, H), labelY1: n(s.labelY1, 0, H) };
 }
 
 function productInput(b) {

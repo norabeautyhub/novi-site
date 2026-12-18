@@ -26,6 +26,7 @@
     for (let i = 0; i < 256; i += 4) { x.fillStyle = i % 8 ? '#fff' : '#777'; x.fillRect(i, 0, 4, 8); }
     const t = new T.CanvasTexture(c); t.wrapS = T.RepeatWrapping; t.repeat.set(repeat || 10, 1); return t;
   }
+  const SHAPE_V = 2; // raise when the way the shape is read from a photo improves
   const clamp = (v, a, z) => Math.max(a, Math.min(z, v));
   const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
   const validShape = (s) => s && Array.isArray(s.pts) && s.pts.length >= 6 && num(s.H, 0) > 0.5 && num(s.capY, 0) > 0;
@@ -331,7 +332,7 @@
           const bodyCol = median(shoulder.length >= 3 ? shoulder : Array.from({ length: Math.max(1, runA - runB) }, (_, i) => rowCol[runB + i]).filter(Boolean));
           const capCol = median(Array.from({ length: Math.max(1, capRow - top - 2) }, (_, i) => rowCol[top + 1 + i]).filter(Boolean));
           resolve({
-            shape: { pts, H: +yOf(top).toFixed(4), capY: +yOf(capRow).toFixed(4), labelY0: +yOf(runA - inset).toFixed(4), labelY1: +yOf(runB + inset).toFixed(4) },
+            shape: { v: SHAPE_V, pts, H: +yOf(top).toFixed(4), capY: +yOf(capRow).toFixed(4), labelY0: +yOf(runA - inset).toFixed(4), labelY1: +yOf(runB + inset).toFixed(4) },
             body: hex(bodyCol), cap: hex(capCol), confident: best >= 22,
           });
         } catch (e) { reject(e); }
@@ -340,5 +341,5 @@
     });
   }
 
-  window.NoviBottle3D = { create, supported: ok, analyzePhoto };
+  window.NoviBottle3D = { SHAPE_V, create, supported: ok, analyzePhoto };
 })();

@@ -7,6 +7,7 @@ const { esc, rateLimit, clientIp } = require('../util');
 const config = require('../config');
 
 const router = express.Router();
+const assetVer = require('../assetver');
 const TEMPLATE = path.join(__dirname, '..', '..', 'views', 'site.html');
 let tpl = fs.readFileSync(TEMPLATE, 'utf8');
 if (!config.isProd) fs.watchFile(TEMPLATE, { interval: 1000 }, () => { tpl = fs.readFileSync(TEMPLATE, 'utf8'); });
@@ -41,6 +42,7 @@ async function renderSite(req, res, next) {
       .replaceAll('{{SHARE_IMAGE}}', esc(share.startsWith('http') ? share : base + share))
       .replaceAll('{{URL}}', esc(base + '/'))
       .replaceAll('{{FONTS_URL}}', esc(fontsUrl(content.theme?.fonts)))
+      .replace(/\{\{V\}\}/g, assetVer.get())
       .replace('{{SITE_DATA}}', safeJson(site))
       .replace('{{PREVIEW_BAR}}', preview ? '<div class="preview-bar">Draft preview — only you can see this. <a href="/admin/#/site">Back to editor</a></div>' : '');
     res.set('Cache-Control', preview ? 'no-store' : 'public, max-age=60');
