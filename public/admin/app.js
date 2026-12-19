@@ -331,6 +331,26 @@ async function removeBackground(img, box, opts = {}) {
       const ws = rows.map((y) => Math.max(ax - L[y], R[y] - ax)).sort((a2, b2) => a2 - b2), body = ws[Math.floor(ws.length * 0.85)];
       const y0 = rows[0], y1 = rows[rows.length - 1];
       const yb = Math.round(y1 - (y1 - y0) * 0.25); // the lowest quarter: base corners and any shadow
+      // a floor shadow is wider than the bottle: find the first row in the lowest quarter where it sticks out
+      let maxUp = 0; for (let y = y0; y < yb; y++) if (L[y] >= 0) maxUp = Math.max(maxUp, ax - L[y], R[y] - ax);
+      let ys = -1; for (let y = yb; y <= y1; y++) if (L[y] >= 0 && Math.max(ax - L[y], R[y] - ax) > maxUp * 1.015) { ys = y; break; }
+      if (ys > 0) {
+        // the bottle's own base stays: beside the bottle we can see the shadow's colour, and under/behind the
+        // bottle only pixels of that colour are removed (going down each column, once the shadow starts)
+        const lim = maxUp * 1.01, sc = []; let last = null;
+        for (let y = ys; y < mh; y++) {
+          let n = 0, r = 0, g = 0, b2 = 0;
+          for (let x = 0; x < mw; x++) { if (!M[y * mw + x] || Math.abs(x - ax) <= lim) continue; const i = (y * mw + x) * 4; r += px[i]; g += px[i + 1]; b2 += px[i + 2]; n++; }
+          if (n >= 3) last = [r / n, g / n, b2 / n]; sc[y] = last;
+        }
+        const gone = new Uint8Array(mw);
+        for (let y = ys; y < mh; y++) for (let x = 0; x < mw; x++) {
+          const i = y * mw + x; if (!M[i] || Math.abs(x - ax) > lim) continue;
+          if (gone[x]) { M[i] = 0; continue; }
+          const c = sc[y]; if (!c) continue; const q = i * 4;
+          if (Math.abs(px[q] - c[0]) + Math.abs(px[q + 1] - c[1]) + Math.abs(px[q + 2] - c[2]) < 45) { M[i] = 0; gone[x] = 1; }
+        }
+      }
       for (let y = yb; y <= y1; y++) for (let x = 0; x < mw; x++) if (Math.abs(x - ax) > body * 1.01) M[y * mw + x] = 0;
       // the shadow straight under the bottle: going up from the bottom, rows that are see-through or smooth and
       // grey (no edges, no colour) are shadow; the first row with real detail is the bottle's base
