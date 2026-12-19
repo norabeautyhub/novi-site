@@ -38,7 +38,7 @@ function Toasts() {
 const run = async (fn, okMsg) => { try { const r = await fn(); if (okMsg) toast(okMsg); return r; } catch (e) { toast(e.message, true); throw e; } };
 
 /* image processing in the browser: resize, optional white-background removal, convert to webp */
-async function processImage(file, { maxW = 2000, removeBg = false } = {}) {
+async function processImage(file, { maxW = 2000, removeBg = false, bottle = false } = {}) {
   if (!file.type.startsWith('image/') || file.type === 'image/gif') return file;
   const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
   const sc = Math.min(1, maxW / img.naturalWidth);
@@ -46,13 +46,12 @@ async function processImage(file, { maxW = 2000, removeBg = false } = {}) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const x = c.getContext('2d'); x.drawImage(img, 0, 0, w, h);
   if (removeBg) {
-    const d = x.getImageData(0, 0, w, h), p = d.data, seen = new Uint8Array(w * h), st = [];
-    const white = (i) => p[i * 4] > 236 && p[i * 4 + 1] > 236 && p[i * 4 + 2] > 236;
-    for (let i = 0; i < w; i++) st.push(i, (h - 1) * w + i);
-    for (let j = 0; j < h; j++) st.push(j * w, j * w + w - 1);
-    while (st.length) { const i = st.pop(); if (seen[i] || !white(i)) continue; seen[i] = 1; p[i * 4 + 3] = 0; const xx = i % w, yy = (i / w) | 0; if (xx > 0) st.push(i - 1); if (xx < w - 1) st.push(i + 1); if (yy > 0) st.push(i - w); if (yy < h - 1) st.push(i + w); }
-    for (let i = 0; i < w * h; i++) if (!seen[i] && p[i * 4 + 3]) { const xx = i % w, yy = (i / w) | 0; if ((xx > 0 && seen[i - 1]) || (xx < w - 1 && seen[i + 1]) || (yy > 0 && seen[i - w]) || (yy < h - 1 && seen[i + w])) p[i * 4 + 3] = 140; }
-    x.putImageData(d, 0, 0);
+    // same careful cut-out as the Bottle Builder: keeps a white cap whole and drops the floor shadow
+    try {
+      const cut = await removeBackground(img, { x: 0, y: 0, w: 1, h: 1 }, { symmetric: bottle });
+      const k2 = Math.min(1, maxW / cut.width); c.width = Math.round(cut.width * k2); c.height = Math.round(cut.height * k2);
+      x.clearRect(0, 0, c.width, c.height); x.drawImage(cut, 0, 0, c.width, c.height);
+    } catch (e) { console.warn('cut-out failed', e); /* keep the photo as it is */ }
   }
   const blob = await new Promise((res) => c.toBlob(res, 'image/webp', 0.88));
   if (!blob) return file;
@@ -107,7 +106,7 @@ function Uploader({ kind, onDone, defaultBg = false, maxW = 2000 }) {
         const isV = f0.type.startsWith('video');
         if (isV && f0.size > mediaLimits.maxVideoMB * 1048576) throw new Error(`Video is too large. Keep videos under ${mediaLimits.maxVideoMB} MB (1080p, 10–20 seconds).`);
         setBusy(isV ? 'Uploading video…' : 'Preparing image…');
-        const f = isV ? f0 : await processImage(f0, { maxW, removeBg: bg });
+        const f = isV ? f0 : await processImage(f0, { maxW, removeBg: bg, bottle: !!defaultBg });
         setBusy('Uploading…');
         const fd = new FormData(); fd.append('file', f); fd.append('name', f0.name);
         const r = await api('/media', { method: 'POST', form: fd });
@@ -119,7 +118,7 @@ function Uploader({ kind, onDone, defaultBg = false, maxW = 2000 }) {
   return html`<div class=${'drop' + (over ? ' on' : '')} onDragOver=${(e) => { e.preventDefault(); setOver(true); }} onDragLeave=${() => setOver(false)} onDrop=${(e) => { e.preventDefault(); setOver(false); go([...e.dataTransfer.files]); }}>
     <input ref=${ref} type="file" accept=${accept} multiple hidden onChange=${(e) => { go([...e.target.files]); e.target.value = ''; }} />
     <div class="row" style="justify-content:center"><button type="button" class="btn p" disabled=${!!busy} onClick=${() => ref.current.click()}>${busy || 'Upload ' + (kind === 'video' ? 'video' : kind === 'image' ? 'image' : 'files')}</button>
-    ${kind !== 'video' ? html`<${Tog} label="Remove white background" value=${bg} onChange=${setBg} />` : null}</div>
+    ${kind !== 'video' ? html`<${Tog} label=${defaultBg ? 'Remove background (keeps the bottle whole, drops the shadow)' : 'Remove background'} value=${bg} onChange=${setBg} />` : null}</div>
     <div class="small muted" style="margin-top:8px">Drag files here or click upload. Images are resized and converted to WEBP automatically${kind !== 'image' ? `; videos MP4/WEBM under ${mediaLimits.maxVideoMB} MB` : ''}.</div></div>`;
 }
 function MediaPicker({ kind = 'image', onPick, onClose, defaultBg }) {
@@ -273,27 +272,96 @@ async function aiSession() {
 }
 const loadImg = (src) => new Promise((ok, bad) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = () => bad(new Error('Could not open the photo')); i.src = src; });
 // box = {x,y,w,h} in 0..1 of the photo. Returns a canvas: the bottle on a transparent background, trimmed.
-async function removeBackground(img, box) {
-  const ses = await aiSession();
+async function removeBackground(img, box, opts = {}) {
   const W = img.naturalWidth, H = img.naturalHeight;
   const bx = Math.round(box.x * W), by = Math.round(box.y * H), bw = Math.max(8, Math.round(box.w * W)), bh = Math.max(8, Math.round(box.h * H));
-  // the AI works on a 320×320 picture; give the bottle a little border so its edges (and a pale cap) aren't lost at the frame
-  const S = 320, P = 16, c = document.createElement('canvas'); c.width = S; c.height = S;
-  const x = c.getContext('2d', { willReadFrequently: true });
-  { const e = document.createElement('canvas'); e.width = 1; e.height = 1; const ex = e.getContext('2d'); ex.drawImage(img, bx, by, 1, 1, 0, 0, 1, 1); const q = ex.getImageData(0, 0, 1, 1).data; x.fillStyle = `rgb(${q[0]},${q[1]},${q[2]})`; x.fillRect(0, 0, S, S); }
-  x.drawImage(img, bx, by, bw, bh, P, P, S - 2 * P, S - 2 * P);
-  const px = x.getImageData(0, 0, S, S).data;
-  let mx = 1; for (let i = 0; i < px.length; i += 4) mx = Math.max(mx, px[i], px[i + 1], px[i + 2]);
-  const mean = [0.485, 0.456, 0.406], sd = [0.229, 0.224, 0.225], f = new Float32Array(3 * S * S);
-  for (let i = 0; i < S * S; i++) for (let k = 0; k < 3; k++) f[k * S * S + i] = (px[i * 4 + k] / mx - mean[k]) / sd[k];
-  const out = await ses.run({ [ses.inputNames[0]]: new ortLib.Tensor('float32', f, [1, 3, S, S]) });
-  const m = out[ses.outputNames[0]].data;
-  let lo = Infinity, hi = -Infinity; for (let i = 0; i < S * S; i++) { lo = Math.min(lo, m[i]); hi = Math.max(hi, m[i]); }
-  const mc = document.createElement('canvas'); mc.width = S; mc.height = S; const mx2 = mc.getContext('2d'); const md = mx2.createImageData(S, S);
-  for (let i = 0; i < S * S; i++) { const v = (m[i] - lo) / (hi - lo || 1); md.data[i * 4 + 3] = Math.max(0, Math.min(255, Math.round(((v - 0.15) / 0.35) * 255))); }
-  mx2.putImageData(md, 0, 0);
+  // 1) the mask is worked out on a smaller copy (max 1200 px), then scaled back up
+  const k = Math.min(1, 1200 / Math.max(bw, bh)), mw = Math.max(8, Math.round(bw * k)), mh = Math.max(8, Math.round(bh * k));
+  const wc = document.createElement('canvas'); wc.width = mw; wc.height = mh; const wx = wc.getContext('2d', { willReadFrequently: true });
+  wx.drawImage(img, bx, by, bw, bh, 0, 0, mw, mh); const px = wx.getImageData(0, 0, mw, mh).data;
+  const M = new Uint8Array(mw * mh); // 1 = bottle
+  let see = 0; for (let i = 3; i < px.length; i += 4) if (px[i] < 20) see++;
+  const edge = []; for (let x = 0; x < mw; x++) edge.push(x, (mh - 1) * mw + x); for (let y = 0; y < mh; y++) edge.push(y * mw, y * mw + mw - 1);
+  const avg = [0, 1, 2].map((c) => edge.reduce((t, i) => t + px[i * 4 + c], 0) / edge.length);
+  const far = (i) => Math.abs(px[i * 4] - avg[0]) + Math.abs(px[i * 4 + 1] - avg[1]) + Math.abs(px[i * 4 + 2] - avg[2]);
+  const plain = edge.filter((i) => far(i) > 45).length < edge.length * 0.06;
+  let how;
+  if (see > mw * mh * 0.03) {
+    // the photo already has a see-through background: keep its own outline exactly
+    how = 'own'; for (let i = 0; i < mw * mh; i++) M[i] = px[i * 4 + 3] >= 128 ? 1 : 0; // faint haze (alpha < 50%) goes
+  } else if (plain && !opts.ai) {
+    // one plain colour around the bottle: flood it away from the edges (sharp, exact edges)
+    how = 'plain'; const bg = new Uint8Array(mw * mh), st = [...edge]; for (let i = 0; i < mw * mh; i++) M[i] = 1;
+    while (st.length) { const i = st.pop(); if (bg[i] || far(i) > 26) continue; bg[i] = 1; M[i] = 0; const x = i % mw, y = (i / mw) | 0; if (x > 0) st.push(i - 1); if (x < mw - 1) st.push(i + 1); if (y > 0) st.push(i - mw); if (y < mh - 1) st.push(i + mw); }
+  } else {
+    // busy background: the AI finds the bottle
+    how = 'ai'; const ses = await aiSession();
+    const S = 320, P = 16, c = document.createElement('canvas'); c.width = S; c.height = S; const x = c.getContext('2d', { willReadFrequently: true });
+    x.fillStyle = `rgb(${avg.map(Math.round).join(',')})`; x.fillRect(0, 0, S, S); x.drawImage(img, bx, by, bw, bh, P, P, S - 2 * P, S - 2 * P);
+    const q = x.getImageData(0, 0, S, S).data; let mx = 1; for (let i = 0; i < q.length; i += 4) mx = Math.max(mx, q[i], q[i + 1], q[i + 2]);
+    const mean = [0.485, 0.456, 0.406], sd = [0.229, 0.224, 0.225], f = new Float32Array(3 * S * S);
+    for (let i = 0; i < S * S; i++) for (let c2 = 0; c2 < 3; c2++) f[c2 * S * S + i] = (q[i * 4 + c2] / mx - mean[c2]) / sd[c2];
+    const out = await ses.run({ [ses.inputNames[0]]: new ortLib.Tensor('float32', f, [1, 3, S, S]) }); const m = out[ses.outputNames[0]].data;
+    let lo = Infinity, hi = -Infinity; for (let i = 0; i < S * S; i++) { lo = Math.min(lo, m[i]); hi = Math.max(hi, m[i]); }
+    const mc = document.createElement('canvas'); mc.width = S; mc.height = S; const mx2 = mc.getContext('2d'); const md = mx2.createImageData(S, S);
+    for (let i = 0; i < S * S; i++) md.data[i * 4 + 3] = Math.round(((m[i] - lo) / (hi - lo || 1)) * 255);
+    mx2.putImageData(md, 0, 0);
+    const uc = document.createElement('canvas'); uc.width = mw; uc.height = mh; const ux = uc.getContext('2d', { willReadFrequently: true }); ux.imageSmoothingQuality = 'high';
+    ux.drawImage(mc, P, P, S - 2 * P, S - 2 * P, 0, 0, mw, mh); const ua = ux.getImageData(0, 0, mw, mh).data;
+    for (let i = 0; i < mw * mh; i++) M[i] = ua[i * 4 + 3] >= 115 ? 1 : 0;
+  }
+  // 2) a bottle is solid and the same on both sides: fill each row between its outer edges, and mirror it
+  //    around the bottle's middle line, so a bitten-off edge (like a white cap on white) comes back whole
+  let axFull = bw / 2;
+  if (opts.symmetric !== false) {
+    const L = new Int32Array(mh).fill(-1), R = new Int32Array(mh).fill(-1), mids = [];
+    for (let y = 0; y < mh; y++) { for (let x = 0; x < mw; x++) if (M[y * mw + x]) { if (L[y] < 0) L[y] = x; R[y] = x; } if (L[y] >= 0 && R[y] - L[y] > mw * 0.05) mids.push((L[y] + R[y]) / 2); }
+    mids.sort((a2, b2) => a2 - b2); const ax = mids[mids.length >> 1] ?? mw / 2; axFull = (ax + 0.5) / k - 0.5;
+    for (let y = 0; y < mh; y++) { if (L[y] < 0) continue; const half = Math.max(ax - L[y], R[y] - ax); for (let x = Math.max(0, Math.floor(ax - half)); x <= Math.min(mw - 1, Math.ceil(ax + half)); x++) M[y * mw + x] = 1; }
+    // a floor shadow under the bottle is wider than the bottle: cut the bottom rows back to the bottle's width
+    const rows = []; for (let y = 0; y < mh; y++) if (L[y] >= 0) rows.push(y);
+    if (rows.length > 10) {
+      const ws = rows.map((y) => Math.max(ax - L[y], R[y] - ax)).sort((a2, b2) => a2 - b2), body = ws[Math.floor(ws.length * 0.85)];
+      const y0 = rows[0], y1 = rows[rows.length - 1];
+      const yb = Math.round(y1 - (y1 - y0) * 0.25); // the lowest quarter: base corners and any shadow
+      for (let y = yb; y <= y1; y++) for (let x = 0; x < mw; x++) if (Math.abs(x - ax) > body * 1.01) M[y * mw + x] = 0;
+      // the shadow straight under the bottle: going up from the bottom, rows that are see-through or smooth and
+      // grey (no edges, no colour) are shadow; the first row with real detail is the bottle's base
+      const rowShadow = (y) => {
+        let n = 0, aS = 0, sat = 0, grad = 0, g = 0, prev = -1;
+        for (let x = 0; x < mw; x++) { if (!M[y * mw + x]) { prev = -1; continue; } const i = (y * mw + x) * 4, r = px[i], gg = px[i + 1], bb = px[i + 2], lum = (r + gg + bb) / 3;
+          n++; aS += px[i + 3]; sat += Math.max(r, gg, bb) - Math.min(r, gg, bb); if (prev >= 0) { grad += Math.abs(lum - prev); g++; } prev = lum; }
+        if (!n) return true;
+        return how === 'own' && aS / n < 225; // a see-through shadow in a photo that already has no background
+      };
+      let cutAt = -1;
+      for (let y = y1; y >= yb; y--) { if (rowShadow(y)) cutAt = y; else break; }
+      if (cutAt > 0) for (let y = cutAt; y < mh; y++) for (let x = 0; x < mw; x++) M[y * mw + x] = 0;
+      // and whatever the person trims off at the bottom with the slider
+      if (opts.bottomCut > 0) { const yc = Math.round(y1 - (y1 - y0) * opts.bottomCut); for (let y = yc; y < mh; y++) for (let x = 0; x < mw; x++) M[y * mw + x] = 0; }
+    }
+  }
+  // 3) cut the photo with the mask at full size, edges softened by a hair so they don't look jagged
+  const mk = document.createElement('canvas'); mk.width = mw; mk.height = mh; const mkx = mk.getContext('2d'); const mkd = mkx.createImageData(mw, mh);
+  for (let i = 0; i < mw * mh; i++) mkd.data[i * 4 + 3] = M[i] ? 255 : 0; mkx.putImageData(mkd, 0, 0);
   const oc = document.createElement('canvas'); oc.width = bw; oc.height = bh; const o = oc.getContext('2d', { willReadFrequently: true });
-  o.drawImage(img, bx, by, bw, bh, 0, 0, bw, bh); o.globalCompositeOperation = 'destination-in'; o.imageSmoothingQuality = 'high'; o.drawImage(mc, P, P, S - 2 * P, S - 2 * P, 0, 0, bw, bh);
+  o.drawImage(img, bx, by, bw, bh, 0, 0, bw, bh);
+  const mf = document.createElement('canvas'); mf.width = bw; mf.height = bh; const mfx = mf.getContext('2d', { willReadFrequently: true });
+  mfx.imageSmoothingEnabled = true; mfx.imageSmoothingQuality = 'high'; mfx.filter = `blur(${Math.max(0.4, 0.6 / k)}px)`; mfx.drawImage(mk, 0, 0, bw, bh);
+  // the mask decides how solid each pixel is: see-through spots inside the bottle (a faded cap, a glossy highlight)
+  // become solid in their own colour, and everything outside goes
+  const od = o.getImageData(0, 0, bw, bh), ma = mfx.getImageData(0, 0, bw, bh).data;
+  const D = od.data, src = new Uint8ClampedArray(D);
+  for (let i = 3; i < D.length; i += 4) {
+    if (ma[i] > 0 && src[i] < 90) {
+      // this part of the bottle was missing in the photo (e.g. a cap cut away by an old background remover):
+      // borrow the colour from the same spot on the other side of the bottle
+      const p2 = (i - 3) / 4, y = (p2 / bw) | 0, x = p2 % bw, mx = Math.round(2 * axFull - x);
+      if (mx >= 0 && mx < bw) { const j = (y * bw + mx) * 4; if (src[j + 3] >= 128) { D[i - 3] = src[j]; D[i - 2] = src[j + 1]; D[i - 1] = src[j + 2]; } }
+    }
+    D[i] = ma[i];
+  }
+  o.putImageData(od, 0, 0);
   // trim to the bottle
   const a = o.getImageData(0, 0, bw, bh).data; let x0 = bw, y0 = bh, x1 = -1, y1 = -1;
   for (let yy = 0; yy < bh; yy++) for (let xx = 0; xx < bw; xx++) if (a[(yy * bw + xx) * 4 + 3] > 128) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
@@ -303,12 +371,13 @@ async function removeBackground(img, box) {
   tc.getContext('2d').drawImage(oc, x0, y0, x1 - x0 + 1, y1 - y0 + 1, pad, pad, x1 - x0 + 1, y1 - y0 + 1);
   return tc;
 }
-function CutOut({ src, name, onDone, onClose }) {
+function CutOut({ src, name, onDone, onClose, title }) {
+  const [sym, setSym] = useState(true); const [bcut, setBcut] = useState(0);
   const [img, setImg] = useState(null); const [box, setBox] = useState({ x: 0, y: 0, w: 1, h: 1 });
   const [res, setRes] = useState(null); const [busy, setBusy] = useState(''); const wrap = useRef(); const drag = useRef(null);
   useEffect(() => { loadImg(src).then(setImg).catch((e) => toast(e.message, true)); }, [src]);
-  const run = async () => { setBusy('Removing the background… (the first time takes a little longer)'); try { const c = await removeBackground(img, box); setRes(c); } catch (e) { toast(e.message, true); } finally { setBusy(''); } };
-  useEffect(() => { if (img) run(); }, [img]);
+  const run = async () => { setBusy('Removing the background… (the first time takes a little longer)'); try { const c = await removeBackground(img, box, { symmetric: sym, bottomCut: sym ? bcut : 0 }); setRes(c); } catch (e) { toast(e.message, true); } finally { setBusy(''); } };
+  useEffect(() => { if (!img) return; const t = setTimeout(run, 250); return () => clearTimeout(t); }, [img, sym, bcut]);
   const pos = (e) => { const r = wrap.current.getBoundingClientRect(); return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) }; };
   const down = (e) => { e.preventDefault(); wrap.current.setPointerCapture(e.pointerId); drag.current = pos(e); setBox({ ...drag.current, w: 0, h: 0 }); };
   const move = (e) => { if (!drag.current) return; const a = drag.current, b = pos(e); setBox({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) }); };
@@ -321,7 +390,9 @@ function CutOut({ src, name, onDone, onClose }) {
       const r = await api('/media', { method: 'POST', form: fd }); onDone(r.media.url);
     } catch (e) { toast(e.message, true); setBusy(''); }
   };
-  return html`<${Modal} size="xw" title="Remove the background" onClose=${onClose} foot=${html`<button class="btn" onClick=${onClose}>Cancel</button><button class="btn" disabled=${!img || !!busy} onClick=${run}>Remove background again</button><button class="btn p" disabled=${!res || !!busy} onClick=${use}>Use this cut-out</button>`}>
+  return html`<${Modal} size="xw" title=${title || 'Remove the background'} onClose=${onClose} foot=${html`<button class="btn" onClick=${onClose}>Cancel</button><button class="btn" disabled=${!img || !!busy} onClick=${run}>Remove background again</button><button class="btn p" disabled=${!res || !!busy} onClick=${use}>Use this cut-out</button>`}>
+    <div class="row" style="margin:0 0 10px;gap:18px;flex-wrap:wrap;align-items:center"><${Tog} label="Straight round bottle — make it solid and even on both sides (fills a faded cap, removes a wide floor shadow)" value=${sym} onChange=${setSym} />
+      ${sym ? html`<label class="small" style="display:flex;align-items:center;gap:8px">Shadow left under the bottle? Trim the bottom: <b>${Math.round(bcut * 100)}%</b><input type="range" min="0" max="0.2" step="0.005" value=${bcut} onInput=${(e) => setBcut(Number(e.target.value))} style="width:160px" /></label>` : null}</div>
     <p class="small muted" style="margin:0 0 12px">The background is removed automatically. If part of the background stays or part of the bottle is lost, <b>drag a box around the bottle</b> on the left photo and press <b>Remove background again</b>.</p>
     <div class="grid g2">
       <div><div class="cutwrap" ref=${wrap} onPointerDown=${down} onPointerMove=${move} onPointerUp=${up}>${img ? html`<img src=${src} draggable="false" />` : html`<div class="muted" style="padding:40px">Loading…</div>`}
@@ -443,6 +514,7 @@ function ProductEditor({ p: init, onClose, onSaved }) {
         <${StrList} label="Chips (small tags)" items=${p.chips} onChange=${(v) => up('chips', v)} addLabel="Add chip" />
         <${StrList} label="Feature cards (right side)" items=${p.features} onChange=${(v) => up('features', v)} addLabel="Add feature" />
         <${MediaField} label="Product photo" hint="used in the hero, cart and cards — or make it from the 3D bottle" value=${p.image} defaultBg=${true} onChange=${(v) => { up('image', v); if (v && !bo.photo) readShape(v, 'product photo'); }} />
+        ${p.image ? html`<div class="row" style="margin:-4px 0 12px"><button class="btn sm" onClick=${() => setCut({ src: p.image, then: 'image' })}>Clean up product photo (remove background & shadow)</button></div>` : null}
         <h3 style="margin:10px 0">Colours on the website</h3>
         <div class="grid g3"><${Color} label="Background" value=${p.colors.bg} onChange=${(v) => up('colors.bg', v)} /><${Color} label="Accent" value=${p.colors.acc} onChange=${(v) => up('colors.acc', v)} /><${Color} label="Hero glow" value=${p.colors.tint} onChange=${(v) => up('colors.tint', v)} />
           <${Color} label="Arch dark" value=${p.colors.c1} onChange=${(v) => up('colors.c1', v)} /><${Color} label="Arch light" value=${p.colors.c2} onChange=${(v) => up('colors.c2', v)} /></div>
@@ -486,7 +558,7 @@ function ProductEditor({ p: init, onClose, onSaved }) {
           <p class="small muted" style="margin:0">Works best for round bottles and jars. Square or flat bottles, and see-through glass, can't be copied exactly.</p>
         </div>
       </div></div>
-    ${cut ? html`<${CutOut} src=${cut.src} name=${p.sku || p.name} onClose=${() => setCut(null)} onDone=${(url) => { setCut(null); up('bottle.photo', url); readShape(url); }} />` : null}<//>`;
+    ${cut ? html`<${CutOut} src=${cut.src} name=${p.sku || p.name} onClose=${() => setCut(null)} title=${cut.then === 'image' ? 'Clean up the product photo' : null} onDone=${(url) => { const t = cut.then; setCut(null); if (t === 'image') { up('image', url); toast('Product photo cleaned up — press Save product'); } else { up('bottle.photo', url); readShape(url); } }} />` : null}<//>`;
 }
 
 /* ================= site editor ================= */

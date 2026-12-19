@@ -320,7 +320,7 @@ function trimFanImages() {
         const k = Math.min(1, 400 / Math.max(W, H)), w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
         const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(im, 0, 0, w, h);
         const d = x.getImageData(0, 0, w, h).data, bg = [d[0], d[1], d[2], d[3]];
-        const isBg = (i) => d[i + 3] < 20 || (bg[3] > 200 && Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1]) + Math.abs(d[i + 2] - bg[2]) < 30);
+        const isBg = (i) => d[i + 3] < 20 || (bg[3] > 200 && Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1]) + Math.abs(d[i + 2] - bg[2]) < 12);
         let x0 = w, y0 = h, x1 = -1, y1 = -1;
         for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) if (!isBg((yy * w + xx) * 4)) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
         if (x1 < 0) return;
