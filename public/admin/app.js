@@ -285,17 +285,9 @@ async function removeBackground(img, box, opts = {}) {
   const avg = [0, 1, 2].map((c) => edge.reduce((t, i) => t + px[i * 4 + c], 0) / edge.length);
   const far = (i) => Math.abs(px[i * 4] - avg[0]) + Math.abs(px[i * 4 + 1] - avg[1]) + Math.abs(px[i * 4 + 2] - avg[2]);
   const plain = edge.filter((i) => far(i) > 45).length < edge.length * 0.06;
-  let how;
-  if (see > mw * mh * 0.03) {
-    // the photo already has a see-through background: keep its own outline exactly
-    how = 'own'; for (let i = 0; i < mw * mh; i++) M[i] = px[i * 4 + 3] >= 128 ? 1 : 0; // faint haze (alpha < 50%) goes
-  } else if (plain && !opts.ai) {
-    // one plain colour around the bottle: flood it away from the edges (sharp, exact edges)
-    how = 'plain'; const bg = new Uint8Array(mw * mh), st = [...edge]; for (let i = 0; i < mw * mh; i++) M[i] = 1;
-    while (st.length) { const i = st.pop(); if (bg[i] || far(i) > 26) continue; bg[i] = 1; M[i] = 0; const x = i % mw, y = (i / mw) | 0; if (x > 0) st.push(i - 1); if (x < mw - 1) st.push(i + 1); if (y > 0) st.push(i - mw); if (y < mh - 1) st.push(i + mw); }
-  } else {
-    // busy background: the AI finds the bottle
-    how = 'ai'; const ses = await aiSession();
+  // the AI's view of where the bottle is, as 0..255 per pixel of the small copy
+  const aiMask = async () => {
+    const ses = await aiSession();
     const S = 320, P = 16, c = document.createElement('canvas'); c.width = S; c.height = S; const x = c.getContext('2d', { willReadFrequently: true });
     x.fillStyle = `rgb(${avg.map(Math.round).join(',')})`; x.fillRect(0, 0, S, S); x.drawImage(img, bx, by, bw, bh, P, P, S - 2 * P, S - 2 * P);
     const q = x.getImageData(0, 0, S, S).data; let mx = 1; for (let i = 0; i < q.length; i += 4) mx = Math.max(mx, q[i], q[i + 1], q[i + 2]);
@@ -308,6 +300,21 @@ async function removeBackground(img, box, opts = {}) {
     mx2.putImageData(md, 0, 0);
     const uc = document.createElement('canvas'); uc.width = mw; uc.height = mh; const ux = uc.getContext('2d', { willReadFrequently: true }); ux.imageSmoothingQuality = 'high';
     ux.drawImage(mc, P, P, S - 2 * P, S - 2 * P, 0, 0, mw, mh); const ua = ux.getImageData(0, 0, mw, mh).data;
+    return ua;
+  };
+  let how;
+  if (see > mw * mh * 0.03) {
+    // the photo already has a see-through background: keep its own outline exactly
+    how = 'own'; for (let i = 0; i < mw * mh; i++) M[i] = px[i * 4 + 3] >= 128 ? 1 : 0; // faint haze (alpha < 50%) goes
+  } else if (plain && !opts.ai) {
+    // one plain colour around the bottle: flood it away from the edges (sharp, exact edges)
+    how = 'plain'; const bg = new Uint8Array(mw * mh), st = [...edge]; for (let i = 0; i < mw * mh; i++) M[i] = 1;
+    while (st.length) { const i = st.pop(); if (bg[i] || far(i) > 26) continue; bg[i] = 1; M[i] = 0; const x = i % mw, y = (i / mw) | 0; if (x > 0) st.push(i - 1); if (x < mw - 1) st.push(i + 1); if (y > 0) st.push(i - mw); if (y < mh - 1) st.push(i + mw); }
+    // a white cap on a white background lets the colour fill leak into the cap; the AI still sees the cap there
+    try { const ua = await aiMask(); for (let i = 0; i < mw * mh; i++) if (ua[i * 4 + 3] >= 170) M[i] = 1; } catch (e) { /* AI not available: colour only */ }
+  } else {
+    // busy background: the AI finds the bottle
+    how = 'ai'; const ua = await aiMask();
     for (let i = 0; i < mw * mh; i++) M[i] = ua[i * 4 + 3] >= 115 ? 1 : 0;
   }
   // 2) a bottle is solid and the same on both sides: fill each row between its outer edges, and mirror it
@@ -341,6 +348,8 @@ async function removeBackground(img, box, opts = {}) {
       if (opts.bottomCut > 0) { const yc = Math.round(y1 - (y1 - y0) * opts.bottomCut); for (let y = yc; y < mh; y++) for (let x = 0; x < mw; x++) M[y * mw + x] = 0; }
     }
   }
+  // trim a 1-pixel rim so no background colour (a white fringe) stays around the bottle
+  if (how !== 'own') { const E = new Uint8Array(M); for (let y = 1; y < mh - 1; y++) for (let x = 1; x < mw - 1; x++) { const i = y * mw + x; if (M[i] && (!M[i - 1] || !M[i + 1] || !M[i - mw] || !M[i + mw])) E[i] = 0; } M.set(E); }
   // 3) cut the photo with the mask at full size, edges softened by a hair so they don't look jagged
   const mk = document.createElement('canvas'); mk.width = mw; mk.height = mh; const mkx = mk.getContext('2d'); const mkd = mkx.createImageData(mw, mh);
   for (let i = 0; i < mw * mh; i++) mkd.data[i * 4 + 3] = M[i] ? 255 : 0; mkx.putImageData(mkd, 0, 0);
